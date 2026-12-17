@@ -1,0 +1,50 @@
+# startrail-bms-viewer-rs (`AGENTS.md`)
+
+**Sixtar Gate: STARTRAIL** 전용 BMS · 커버(16:9) · 음원(`.bank` FSB5) 추출 뷰어 (**Tauri v2 + Rust + React 19**).
+기존 C#/.NET 10 + Avalonia 프로젝트(`H:\source\repos\startrail-bms-viewer`)를 경량 네이티브 Rust 백엔드와 React 다크 모드 UI로 완전 이식한 버전이다.
+
+## 대상 게임 및 스캔 경로
+- **기본 게임 경로:** `H:\steam\steamapps\common\Sixtar Gate STARTRAIL`
+- **차트·커버 번들:** `Sixtar Gate STARTRAIL_Data\StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`
+  - `adventure_*`, `localization*`, `common*` 접두사 번들은 자동 제외
+  - 번들 내 `TextAsset` 중 `SXGTBIN_*`을 차트 슬롯으로 인덱싱, `Texture2D` 중 `<곡ID>_jacket` (16:9 직사각형)을 커버로 매핑
+- **음원 파일:** `Sixtar Gate STARTRAIL_Data\StreamingAssets\<곡ID>.bank`
+  - FMOD `.bank` 바이너리 내부 `FSB5` 시그니처 오프셋을 탐색해 원시 FSB5 청크를 추출하고 FFmpeg(`ogg`/`mp3`/`wav`/`flac`) + `lofty` 태그/커버 임베딩으로 변환
+
+## 아키텍처 및 핵심 모듈
+- **Rust 백엔드 (`src-tauri/src/`):**
+  - `unity_bundle.rs`: 순수 Rust UnityFS(LZ4/LZMA) + `SerializedFile` TypeTree 파서.
+    - **성능 최적화 (Seek+Read 스트리밍):** STARTRAIL 번들은 1곡당 최대 ~98 MB(전체 277개 약 9.5 GB, 대용량 `.resS` BGA 포함)이므로 `open_assets_only()`가 파일 전체를 읽지 않고 헤더·블록 테이블·SerializedFile 구간만 `File::seek` + `read_exact`로 부분 읽기 수행 → 277개 병렬(`rayon`) 스캔 시간이 83.3초 → **7.75초**로 약 10.7배 단축.
+  - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (`\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
+  - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서.
+  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약).
+  - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱 및 차트 로드/복호화 파이프라인.
+  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩, `.bank` FSB5 추출, FFmpeg 변환, `lofty` 메타데이터·커버 임베딩, 일괄 병렬 내보내기(`export_batch`).
+  - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트.
+- **React 프론트엔드 (`src/`):**
+  - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그).
+- **Tauri 설정:** Vite dev port `1428`, identifier `com.hwayoungwang.startrail-bms-viewer-rs`, productName `STARTRAIL BMS Viewer RS`.
+
+## 실측 검증 결과 (`cargo test --release -- --nocapture`)
+- **컴파일 경고:** 0개
+- **테스트:** 4 / 4 통과 (`test_lyrebird_decrypter_roundtrip_and_plaintext`, `test_mikazuki_parser_and_bms_export`, `test_parsed_chart_counts_and_bms`, `test_real_startrail_game_folder_scan_and_decode`)
+- **실제 게임 폴더 실측 (`H:\steam\steamapps\common\Sixtar Gate STARTRAIL`):**
+  - 번들 277개 스캔 → **총 277곡, 차트 2,247개**, 커버 275곡, 음원(`.bank`) 262곡 — **7,752 ms**
+  - 샘플 `'3yearcat' / 'SXGTBIN_02'`: BPM 175, 노트 126 (탭 112, 홀드 5, 게이트 9), BMS **1,604 바이트**, 커버 PNG 2,909,661 바이트, 오디오 FSB5 7,540,416 바이트 — **161 ms**
+
+## 빌드 및 패키징 명령
+```powershell
+# 프론트엔드 의존성 설치 및 빌드
+Set-Location "H:\source\repos\startrail-bms-viewer-rs"
+npm install
+npm run build
+
+# Rust 릴리스 테스트 (실제 게임 폴더 실측 포함)
+Set-Location "H:\source\repos\startrail-bms-viewer-rs\src-tauri"
+cargo test --release -- --nocapture
+
+# Release 단일 .exe 패키징
+Set-Location "H:\source\repos\startrail-bms-viewer-rs"
+npx tauri build --no-bundle
+```
+- **패키징 결과물:** `H:\source\repos\startrail-bms-viewer-rs\src-tauri\target\release\startrail-bms-viewer-rs.exe` (**11.40 MB** / `11,949,568 bytes`)
