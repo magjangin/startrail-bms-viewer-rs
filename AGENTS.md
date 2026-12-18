@@ -17,7 +17,7 @@
     - **성능 최적화 (Seek+Read 스트리밍):** STARTRAIL 번들은 1곡당 최대 ~98 MB(전체 277개 약 9.5 GB, 대용량 `.resS` BGA 포함)이므로 `open_assets_only()`가 파일 전체를 읽지 않고 헤더·블록 테이블·SerializedFile 구간만 `File::seek` + `read_exact`로 부분 읽기 수행 → 277개 병렬(`rayon`) 스캔 시간이 83.3초 → **7.75초**로 약 10.7배 단축.
   - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (`\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
   - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서.
-  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약).
+  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약, 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`).
   - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱 및 차트 로드/복호화 파이프라인.
   - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩, `.bank` FSB5 추출, FFmpeg 변환, `lofty` 메타데이터·커버 임베딩, 일괄 병렬 내보내기(`export_batch`).
   - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트.

@@ -51,6 +51,7 @@ export default function App() {
   const [embedTags, setEmbedTags] = useState(true);
   const [flatLayout, setFlatLayout] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [savingBms, setSavingBms] = useState(false);
   const [lastExport, setLastExport] = useState<ExtractBatchResult | null>(null);
 
   const [statusNote, setStatusNote] = useState("준비됨");
@@ -113,6 +114,11 @@ export default function App() {
         if (!cancelled) {
           setDetail(res);
           setSelectedChartIdx(0);
+          if (res.chartErrors.length > 0) {
+            setStatusNote(
+              `${res.chartErrors.length}개 차트를 읽지 못했습니다: ${res.chartErrors.join(" / ")}`
+            );
+          }
         }
       } catch (e) {
         if (!cancelled) setStatusNote(`곡 로드 실패: ${String(e)}`);
@@ -205,22 +211,41 @@ export default function App() {
 
   const handleCopyBms = async () => {
     if (!activeChart) return;
-    await navigator.clipboard.writeText(activeChart.bmsText);
-    setStatusNote(`BMS 클립보드 복사 완료 (${activeChart.name})`);
+    try {
+      await navigator.clipboard.writeText(activeChart.bmsText);
+      setStatusNote(`BMS 클립보드 복사 완료 (${activeChart.name})`);
+    } catch (e) {
+      setStatusNote(`클립보드 복사 실패: ${String(e)}`);
+    }
   };
 
   const handleSaveBms = async () => {
-    if (!activeChart || !selectedSong) return;
-    const target = await save({
-      defaultPath: `${activeChart.name}.bms`,
-      filters: [{ name: "BMS Chart", extensions: ["bms"] }],
-    });
-    if (!target) return;
-    await invoke("save_text_file", {
-      path: target,
-      content: activeChart.bmsText,
-    });
-    setStatusNote(`BMS 저장 완료 → ${target}`);
+    if (!activeChart || !selectedSong || savingBms) return;
+    setSavingBms(true);
+    try {
+      const target = await save({
+        defaultPath: `${activeChart.name}.bms`,
+        filters: [{ name: "BMS Chart", extensions: ["bms"] }],
+      });
+      if (!target) return;
+      const bytes = await invoke<number>("save_text_file", {
+        path: target,
+        content: activeChart.bmsText,
+      });
+      setStatusNote(`BMS 저장 완료 → ${target} (${bytes.toLocaleString()} B)`);
+    } catch (e) {
+      setStatusNote(`BMS 저장 실패: ${String(e)}`);
+    } finally {
+      setSavingBms(false);
+    }
+  };
+
+  const handleOpenOutDir = async () => {
+    try {
+      await invoke("open_folder", { path: outputDir });
+    } catch (e) {
+      setStatusNote(`폴더 열기 실패: ${String(e)}`);
+    }
   };
 
   const handleExtract = async () => {
@@ -457,6 +482,7 @@ export default function App() {
                 <button
                   className="btn btn-primary"
                   onClick={() => void handleSaveBms()}
+                  disabled={exporting || savingBms}
                 >
                   <Save size={13} />
                   .bms 저장
@@ -471,6 +497,12 @@ export default function App() {
                 {loadingDetail && (
                   <div style={{ color: "#8b9bb4" }}>
                     번들에서 SXGTBIN 차트 복호화 및 Mikazuki 파싱 중...
+                  </div>
+                )}
+                {!loadingDetail && detail && detail.chartErrors.length > 0 && (
+                  <div className="notice-box notice-error">
+                    {detail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {detail.chartErrors.map((err) => `\n· ${err}`).join("")}
                   </div>
                 )}
                 {!loadingDetail && detail && detail.charts.length === 0 && (
@@ -491,6 +523,7 @@ export default function App() {
                             onClick={() => setSelectedChartIdx(idx)}
                           >
                             {c.difficultyLabel} · {c.noteCount}노트
+                            {c.bmsWarnings.length > 0 ? " · 경고" : ""}
                           </button>
                         ))}
                       </div>
@@ -524,6 +557,12 @@ export default function App() {
                       </span>
                     </div>
 
+                    {activeChart.bmsWarnings.length > 0 && (
+                      <div className="notice-box">
+                        {activeChart.bmsWarnings.join("\n")}
+                      </div>
+                    )}
+
                     <pre className="bms-viewer">{activeChart.bmsText}</pre>
                   </>
                 )}
@@ -553,9 +592,7 @@ export default function App() {
                     </button>
                     <button
                       className="btn"
-                      onClick={() =>
-                        void invoke("open_folder", { path: outputDir })
-                      }
+                      onClick={() => void handleOpenOutDir()}
                     >
                       열기
                     </button>
