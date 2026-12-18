@@ -8,12 +8,12 @@ A viewer for **Sixtar Gate: STARTRAIL** that extracts BMS, cover art (16:9) and 
 It is a port of `startrail-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
-- Finds `SXGTBIN_*` charts and `<곡ID>_jacket` (song ID) cover art (16:9) in `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`. The `adventure_*`, `localization*` and `common*` bundles are skipped.
+- Finds `SXGTBIN_*` charts and `<songId>_jacket` cover art (16:9) in `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`. The `adventure_*`, `localization*` and `common*` bundles are skipped.
 - Decrypts the encrypted charts by reversing `Lyrebird.Encrypter`, restoring the original `Mikazuki (#MKV::10000)` text.
-- Extracts FSB5 audio from `StreamingAssets\<곡ID>.bank` (FMOD) and converts it with FFmpeg.
+- Extracts FSB5 audio from `StreamingAssets\<songId>.bank` (FMOD) and converts it with FFmpeg.
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE startrail` format.
 - Supports song search and filters (`전체` (All) / `차트 있음` (Has chart) / `음원(.bank) 있음` (Has audio (.bank)) / `커버 있음` (Has cover)), per-difficulty BMS preview, copy and save, and viewing the decrypted `#MKV` text.
-- Extracts all checked songs at once. You can choose the audio format (`ogg` / `mp3` / `wav` / `flac`) and what to include: 커버 PNG(16:9) (cover PNG, 16:9), 전 난이도 BMS (BMS for all difficulties), `info.json`, 음원 태그·커버 임베딩 (audio tags and embedded cover art), and 한 폴더에 평탄 저장 (save flat into one folder).
+- Extracts all checked songs at once. You can choose the audio format (`ogg` / `mp3` / `wav` / `flac`) and what to include: `커버 PNG(16:9)` (cover PNG, 16:9), `전 난이도 BMS` (BMS for all difficulties), `info.json`, `음원 태그·커버 임베딩` (audio tags and embedded cover art), and `한 폴더에 평탄 저장` (save flat into one folder).
 - A single bundle can be as large as about 98 MB, so the scanner reads only the header and the SerializedFile sections to cut scan time.
 
 ## BMS Conversion Format
