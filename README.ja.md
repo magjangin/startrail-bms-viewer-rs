@@ -8,12 +8,12 @@
 C#/.NET 10 + Avalonia で作られた `startrail-bms-viewer` を **Tauri v2 + Rust + React** に移植したバージョンです。
 
 ## 主な機能
-- `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle` から `SXGTBIN_*` 譜面と `<곡ID>_jacket` カバーアート（16:9）を探します。`adventure_*`、`localization*`、`common*` バンドルはスキップします。
+- `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle` から `SXGTBIN_*` 譜面と `<曲ID>_jacket` カバーアート（16:9）を探します。`adventure_*`、`localization*`、`common*` バンドルはスキップします。
 - 暗号化された譜面を `Lyrebird.Encrypter` の逆の手順で復号し、`Mikazuki (#MKV::10000)` の原文に戻します。
-- `StreamingAssets\<곡ID>.bank`（FMOD）から FSB5 音源を取り出し、FFmpeg で変換します。
+- `StreamingAssets\<曲ID>.bank`（FMOD）から FSB5 音源を取り出し、FFmpeg で変換します。
 - 譜面を `#BMSEDITER_PROFILE startrail` 仕様の `.bms` に戻します。
 - 楽曲の検索・フィルター（`전체`（すべて） / `차트 있음`（譜面あり） / `음원(.bank) 있음`（音源（.bank）あり） / `커버 있음`（カバーアートあり））、難易度別の BMS プレビュー・コピー・保存、復号した `#MKV` 原文の表示に対応しています。
-- チェックした楽曲を一括で抽出します。音源形式（`ogg` / `mp3` / `wav` / `flac`）と含める項目（커버 PNG(16:9)（カバーアート PNG（16:9））、전 난이도 BMS（全難易度の BMS）、`info.json`、음원 태그·커버 임베딩（音源タグ・カバーアートの埋め込み）、한 폴더에 평탄 저장（1 つのフォルダにフラットに保存））を選べます。
+- チェックした楽曲を一括で抽出します。音源形式（`ogg` / `mp3` / `wav` / `flac`）と含める項目（`커버 PNG(16:9)`（カバーアート PNG（16:9））、`전 난이도 BMS`（全難易度の BMS）、`info.json`、`음원 태그·커버 임베딩`（音源タグ・カバーアートの埋め込み）、`한 폴더에 평탄 저장`（1 つのフォルダにフラットに保存））を選べます。
 - バンドル 1 つが最大約 98 MB と大きいため、ヘッダーと SerializedFile の区間だけを部分的に読み込んでスキャン時間を短縮しました。
 
 ## BMS 変換仕様

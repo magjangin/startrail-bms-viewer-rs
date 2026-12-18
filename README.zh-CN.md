@@ -8,12 +8,12 @@
 本项目是将基于 C#/.NET 10 + Avalonia 开发的 `startrail-bms-viewer` 移植到 **Tauri v2 + Rust + React** 的版本。
 
 ## 主要功能
-- 从 `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle` 中查找 `SXGTBIN_*` 谱面和 `<곡ID>_jacket` 封面图（16:9）（`곡ID` 即曲目 ID）。跳过 `adventure_*`、`localization*`、`common*` 资源包。
+- 从 `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle` 中查找 `SXGTBIN_*` 谱面和 `<曲ID>_jacket` 封面图（16:9）。跳过 `adventure_*`、`localization*`、`common*` 资源包。
 - 按 `Lyrebird.Encrypter` 的逆序解密加密谱面，还原为 `Mikazuki (#MKV::10000)` 原文。
-- 从 `StreamingAssets\<곡ID>.bank`（FMOD）中提取 FSB5 音频，并用 FFmpeg 转换。
+- 从 `StreamingAssets\<曲ID>.bank`（FMOD）中提取 FSB5 音频，并用 FFmpeg 转换。
 - 将谱面还原为 `#BMSEDITER_PROFILE startrail` 规格的 `.bms`。
 - 支持曲目搜索与筛选（`전체`（全部）/ `차트 있음`（有谱面）/ `음원(.bank) 있음`（有 .bank 音频）/ `커버 있음`（有封面图））、按难度预览·复制·保存 BMS，以及查看解密后的 `#MKV` 原文。
-- 可一次性导出勾选的曲目。可选择音频格式（`ogg` / `mp3` / `wav` / `flac`）和包含项（커버 PNG(16:9)（封面图 PNG，16:9）、전 난이도 BMS（全难度 BMS）、`info.json`、음원 태그·커버 임베딩（音频标签·嵌入封面）、한 폴더에 평탄 저장（平铺保存到同一文件夹））。
+- 可一次性导出勾选的曲目。可选择音频格式（`ogg` / `mp3` / `wav` / `flac`）和包含项（`커버 PNG(16:9)`（封面图 PNG，16:9）、`전 난이도 BMS`（全难度 BMS）、`info.json`、`음원 태그·커버 임베딩`（音频标签·嵌入封面）、`한 폴더에 평탄 저장`（平铺保存到同一文件夹））。
 - 单个资源包最大约 98 MB，因此只部分读取头部和 SerializedFile 区段，以缩短扫描时间。
 
 ## BMS 转换规格
