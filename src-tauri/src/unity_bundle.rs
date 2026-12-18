@@ -269,6 +269,12 @@ fn decompress_block(
         1 => {
             // UnityFS LZMA 블록은 5바이트 props 뒤에 바로 원시 스트림이 오고, .lzma 파일 헤더의
             // 8바이트 압축 해제 크기 필드가 없다. 크기는 블록 정보에서 받은 값을 넘겨준다.
+            if compressed.len() < 5 {
+                return Err(format!(
+                    "LZMA 블록이 너무 짧습니다: {} 바이트 (최소 5 바이트 props 필요)",
+                    compressed.len()
+                ));
+            }
             let mut out = Vec::new();
             out.try_reserve_exact(uncompressed_size).map_err(|e| {
                 format!("LZMA 출력 버퍼 할당 실패 ({uncompressed_size} 바이트): {e}")
@@ -384,7 +390,9 @@ impl UnityBundle {
             let u_sz = ir.read_u32()? as usize;
             let c_sz = ir.read_u32()? as usize;
             let b_flags = ir.read_u16()?;
-            total_uncomp += u_sz;
+            total_uncomp = total_uncomp
+                .checked_add(u_sz)
+                .ok_or("번들 압축 해제 총 크기가 오버플로되었습니다.")?;
             blocks.push((u_sz, c_sz, (b_flags & 0x3F) as u32));
         }
 
@@ -485,18 +493,20 @@ impl UnityBundle {
         let info_bytes = decompress_block(info_bytes_compressed, uncomp_info_size, comp_type)?;
         let mut ir = BinReader::new(&info_bytes, true);
         let _hash = ir.read_bytes(16)?;
-        let block_count = ir.read_u32()? as usize;
+        let block_count = ir.read_count_u32(10, "블록")?;
         let mut blocks = Vec::with_capacity(block_count);
         let mut total_uncomp = 0usize;
         for _ in 0..block_count {
             let u_sz = ir.read_u32()? as usize;
             let c_sz = ir.read_u32()? as usize;
             let b_flags = ir.read_u16()?;
-            total_uncomp += u_sz;
+            total_uncomp = total_uncomp
+                .checked_add(u_sz)
+                .ok_or("번들 압축 해제 총 크기가 오버플로되었습니다.")?;
             blocks.push((u_sz, c_sz, (b_flags & 0x3F) as u32));
         }
 
-        let dir_count = ir.read_u32()? as usize;
+        let dir_count = ir.read_count_u32(21, "디렉터리 엔트리")?;
         let mut entries = Vec::with_capacity(dir_count);
         for _ in 0..dir_count {
             let offset = ir.read_u64()?;
@@ -519,7 +529,9 @@ impl UnityBundle {
             total_uncomp
         };
 
-        let mut data = Vec::with_capacity(needed_end.min(total_uncomp));
+        let mut data = Vec::new();
+        data.try_reserve(needed_end.min(total_uncomp))
+            .map_err(|e| format!("번들 데이터 버퍼 할당 실패: {e}"))?;
         let mut cur = blocks_start;
         if (flags & 0x200) != 0 {
             let rem = cur & 15;
@@ -878,19 +890,23 @@ fn read_node(
         "double" => AssetValue::Float(r.read_f64()?),
         "bool" => AssetValue::Bool(r.read_u8()? != 0),
         "string" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let len = r.read_count_i32(1, "string")?;
             let bytes = r.read_bytes(len)?;
             let s = String::from_utf8_lossy(bytes).to_string();
             r.align4();
             AssetValue::String(s)
         }
         "TypelessData" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let len = r.read_count_i32(1, "TypelessData")?;
             let bytes = r.read_bytes(len)?.to_vec();
             AssetValue::Bytes(bytes)
         }
         "Array" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let raw_len = r.read_i32()?;
+            if raw_len < 0 {
+                return Err(format!("Array 개수가 음수입니다: {raw_len}"));
+            }
+            let len = raw_len as usize;
             let elem_idx = idx + 2;
             if elem_idx < end {
                 let elem_type = nodes[elem_idx].type_name.as_str();
@@ -958,6 +974,7 @@ mod lzma_block_tests {
 
     #[test]
     fn corrupt_sizes_return_errors_instead_of_aborting() {
+        assert!(decompress_block(&[0u8; 4], 16, 1).is_err());
         assert!(decompress_block(&[0u8; 16], usize::MAX / 2, 2).is_err());
         let mut r = BinReader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0], false);
         assert!(r.read_count_i32(4, "test").is_err());
@@ -967,5 +984,19 @@ mod lzma_block_tests {
         assert_eq!(r.read_count_i32(4, "test"), Ok(1));
         let mut r = BinReader::new(&[1, 2, 3], false);
         assert!(r.read_bytes(usize::MAX).is_err());
+
+        // from_bytes_inner에서 손상된 block_count가 할당 전에 거부되는지 확인
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"UnityFS\0");
+        raw.extend_from_slice(&6u32.to_be_bytes()); // format_ver
+        raw.extend_from_slice(b"5.x.x\0");
+        raw.extend_from_slice(b"2021.3.0f1\0");
+        raw.extend_from_slice(&64i64.to_be_bytes()); // bundle_size
+        raw.extend_from_slice(&20u32.to_be_bytes()); // comp_info_size
+        raw.extend_from_slice(&20u32.to_be_bytes()); // uncomp_info_size
+        raw.extend_from_slice(&0u32.to_be_bytes()); // flags (uncompressed, info at start)
+        raw.extend_from_slice(&[0u8; 16]); // hash
+        raw.extend_from_slice(&u32::MAX.to_be_bytes()); // malicious block_count
+        assert!(UnityBundle::from_bytes_inner(&raw, false).is_err());
     }
 }
