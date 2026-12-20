@@ -4,7 +4,7 @@
 기존 C#/.NET 10 + Avalonia 프로젝트(`H:\source\repos\startrail-bms-viewer`)를 경량 네이티브 Rust 백엔드와 React 다크 모드 UI로 완전 이식한 버전이다.
 
 ## 대상 게임 및 스캔 경로
-- **기본 게임 경로:** `H:\steam\steamapps\common\Sixtar Gate STARTRAIL`
+- **기본 게임 경로:** `H:\steam\steamapps\common\Sixtar Gate STARTRAIL` (Steam App ID `1802720`, Build `26945073`, LastUpdated `2026-11-27`, `AutoUpdateBehavior=0` 미고정)
 - **차트·커버 번들:** `Sixtar Gate STARTRAIL_Data\StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`
   - `adventure_*`, `localization*`, `common*` 접두사 번들은 자동 제외
   - 번들 내 `TextAsset` 중 `SXGTBIN_*`을 차트 슬롯으로 인덱싱, `Texture2D` 중 `<곡ID>_jacket` (16:9 직사각형)을 커버로 매핑
