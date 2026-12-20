@@ -53,7 +53,7 @@ async fn load_library(
     let audio_songs = songs.iter().filter(|s| s.has_audio).count();
 
     {
-        let mut map = state.songs_by_id.lock().unwrap();
+        let mut map = state.songs_by_id.lock().unwrap_or_else(|e| e.into_inner());
         map.clear();
         for s in &songs {
             map.insert(s.id.clone(), s.clone());
@@ -78,7 +78,7 @@ async fn load_song_detail(
     id: String,
 ) -> Result<SongDetailResponse, String> {
     let song = {
-        let map = state.songs_by_id.lock().unwrap();
+        let map = state.songs_by_id.lock().unwrap_or_else(|e| e.into_inner());
         map.get(&id)
             .cloned()
             .ok_or_else(|| format!("곡을 찾을 수 없습니다: {id}"))?
@@ -87,15 +87,38 @@ async fn load_song_detail(
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
 
-        let cover_data_url = song.cover_bundle_path.as_deref().and_then(|bp| {
-            media_exporter::extract_cover_png(Path::new(bp), song.cover_asset_name.as_deref())
-                .map(|png| media_exporter::cover_to_data_url(&png))
+        let same_bundle = song.cover_bundle_path.as_deref() == Some(song.bundle_path.as_str());
+        let opened_bundle = if same_bundle {
+            unity_bundle::UnityBundle::open(Path::new(&song.bundle_path)).ok()
+        } else {
+            None
+        };
+        let parsed_sf = opened_bundle.as_ref().and_then(|b| {
+            let entry = b.main_assets_entry()?;
+            let bytes = b.entry_bytes(entry)?;
+            unity_bundle::SerializedFile::parse(bytes).ok()
         });
+
+        let cover_data_url = if let (Some(b), Some(sf)) = (opened_bundle.as_ref(), parsed_sf.as_ref())
+        {
+            media_exporter::extract_cover_png_from_sf(b, sf, song.cover_asset_name.as_deref())
+                .map(|png| media_exporter::cover_to_data_url(&png))
+        } else {
+            song.cover_bundle_path.as_deref().and_then(|bp| {
+                media_exporter::extract_cover_png(Path::new(bp), song.cover_asset_name.as_deref())
+                    .map(|png| media_exporter::cover_to_data_url(&png))
+            })
+        };
+
+        let preopened = parsed_sf
+            .as_ref()
+            .map(|sf| (Path::new(&song.bundle_path), sf));
+        let loaded_charts = bundle_scanner::load_charts_for_song(&song, preopened);
 
         let mut charts = Vec::with_capacity(song.charts.len());
         let mut chart_errors = Vec::new();
-        for slot in &song.charts {
-            let parsed = match bundle_scanner::load_chart(&song, slot) {
+        for (slot, res) in song.charts.iter().zip(loaded_charts) {
+            let parsed = match res {
                 Ok(v) => v,
                 Err(e) => {
                     chart_errors.push(format!("{}: {e}", slot.name));
@@ -142,13 +165,17 @@ async fn export_songs(
     options: ExtractOptions,
 ) -> Result<ExtractBatchResult, String> {
     let songs: Vec<SongEntry> = {
-        let map = state.songs_by_id.lock().unwrap();
+        let map = state.songs_by_id.lock().unwrap_or_else(|e| e.into_inner());
         ids.iter().filter_map(|u| map.get(u).cloned()).collect()
     };
     if songs.is_empty() {
         return Err("추출할 곡이 없습니다.".into());
     }
-    let out_path = PathBuf::from(output_dir);
+    let out_trimmed = output_dir.trim();
+    if out_trimmed.is_empty() {
+        return Err("저장 폴더를 지정하세요.".into());
+    }
+    let out_path = PathBuf::from(out_trimmed);
 
     tauri::async_runtime::spawn_blocking(move || {
         media_exporter::export_batch(&songs, &out_path, &options)
@@ -166,9 +193,13 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
 
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
-    if !p.exists() {
-        return Err(format!("경로가 존재하지 않습니다: {path}"));
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("폴더 경로가 비어 있습니다.".into());
+    }
+    let p = Path::new(trimmed);
+    if !p.is_dir() {
+        return Err(format!("폴더가 존재하지 않습니다: {trimmed}"));
     }
     Command::new("explorer")
         .arg(p)

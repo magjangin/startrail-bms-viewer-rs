@@ -28,6 +28,7 @@ It is a port of `startrail-bms-viewer` (built with C#/.NET 10 + Avalonia) to **T
 - **BPM table:** values equal to 1e-6 are merged and written as `#BPM01`..`#BPMFF` (255 entries). Changes that do not fit are counted in a warning.
 - **Warnings and errors:** conversion warnings appear in the yellow box on the BMS tab and in the export log; charts that failed to load appear in a red box and the status bar with the reason.
 - **File names:** forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
+- **Input safety guards:** newlines and control characters in `#TITLE` and chart names are replaced with spaces to prevent header injection; leading UTF-8 BOM in Lyrebird/Mikazuki text, non-finite (`NaN`/`Infinity`) BPM/offset/beat values, and dropping duplicate `LNK:1` hold starts are guarded against. Song detail loading and batch export open each shared bundle once for both cover art and charts.
 
 ## Known Limitations
 - The sign and origin of `#TPO::VAL` follow the parser model (relative to audio start, positive = starts later). Sync has not yet been verified against the actual game audio.

@@ -14,34 +14,42 @@
 ## 아키텍처 및 핵심 모듈
 - **Rust 백엔드 (`src-tauri/src/`):**
   - `unity_bundle.rs`: 순수 Rust UnityFS(LZ4/LZMA) + `SerializedFile` TypeTree 파서.
-    - **성능 최적화 (Seek+Read 스트리밍):** STARTRAIL 번들은 1곡당 최대 ~98 MB(전체 277개 약 9.5 GB, 대용량 `.resS` BGA 포함)이므로 `open_assets_only()`가 파일 전체를 읽지 않고 헤더·블록 테이블·SerializedFile 구간만 `File::seek` + `read_exact`로 부분 읽기 수행 → 277개 병렬(`rayon`) 스캔 시간이 83.3초 → **7.75초**로 약 10.7배 단축.
-  - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (`\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
-  - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서.
-  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약, 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`).
-  - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱 및 차트 로드/복호화 파이프라인.
-  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩, `.bank` FSB5 추출, FFmpeg 변환, `lofty` 메타데이터·커버 임베딩, 일괄 병렬 내보내기(`export_batch`).
-  - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트.
+    - **성능 최적화 (Seek+Read 스트리밍):** STARTRAIL 번들은 1곡당 최대 ~98 MB(전체 277개 약 9.5 GB, 대용량 `.resS` BGA 포함)이므로 `open_assets_only()`가 파일 전체를 읽지 않고 헤더·블록 테이블·SerializedFile 구간만 `File::seek` + `read_exact`로 부분 읽기 수행 → 277개 병렬(`rayon`) 스캔 시간이 83.3초 → **7.75초**(워밍 캐시 기준)로 약 10.7배 단축.
+    - **안전 가드:** LZMA 5바이트 props·단일 블록 512 MiB 상한·사전 예약 상한, `format_ver >= 7` 정렬 절단 및 `checked_add`/`try_from` 오프셋 오버플로 가드, `info_at_end` 블록 경계(`data_end = info_pos`), `read_count_i32/u32`, `read_object_name` 음수 길이 거부, TypeTree 재귀 깊이(64) 및 크기 0 `Array` 루프 가드, 빈 `source_path`의 `.resS` 오매칭 방지.
+  - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (UTF-8 BOM 제거 → `\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
+  - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서. UTF-8 BOM 제거, `NaN`/`Infinity` 수치 가드, 중복 `LNK:1` 홀드 시작점의 탭/게이트 보존.
+  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약, 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`, `#TITLE` 개행·제어문자 제거로 헤더 인젝션 방지, 비유한/0 이하 BPM·beat 가드 및 마디 번호 음수 래핑 방지).
+  - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱(UTF-8 문자 경계 안전 접두 검사, 정확 일치 `<곡ID>_jacket` 덮어쓰기 방지, 번들/SerializedFile 파싱 오류 `stderr` 로깅) 및 번들당 1회 오픈으로 전 난이도를 로드하는 `load_charts_for_song`.
+  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, `lofty` 태그 오류 경고 수집), `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
+  - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트. `Mutex` 포이즈닝 복구, `open_folder` 디렉터리 검사, `export_songs` 빈 출력 경로 가드, `load_song_detail` 단일 번들/`SerializedFile` 공유.
 - **React 프론트엔드 (`src/`):**
-  - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그).
+  - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔·Enter 실행, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그). `useRef` 스캔 요청 번호·`StrictMode` 취소 가드로 레이스 방지, 곡 전환 시 이전 `detail` 즉시 초기화, 파일 다이얼로그 오류 처리.
 - **Tauri 설정:** Vite dev port `1428`, identifier `com.hwayoungwang.startrail-bms-viewer-rs`, productName `STARTRAIL BMS Viewer RS`.
 
 ## 실측 검증 결과 (`cargo test --release -- --nocapture`)
 - **컴파일 경고:** 0개
-- **테스트:** 4 / 4 통과 (`test_lyrebird_decrypter_roundtrip_and_plaintext`, `test_mikazuki_parser_and_bms_export`, `test_parsed_chart_counts_and_bms`, `test_real_startrail_game_folder_scan_and_decode`)
+- **테스트:** 17 / 17 통과 (단위 테스트 16개 + 실제 게임 폴더 실측 1개: `test_real_startrail_game_folder_scan_and_decode`)
+  - `unity_bundle`: LZMA 왕복, 손상 크기/헤더 정렬 절단 거부, TypeTree 깊이·크기 0 배열·빈 리소스 경로 가드
+  - `lyrebird`: 암호문/평문 판별, 왕복, UTF-8 BOM 및 선행 공백 처리
+  - `mikazuki_parser`: BOM·비유한 수치·중복 `LNK:1` 보존
+  - `bms_exporter`: 오프셋, 연쇄 홀드/게이트, 0 오프셋, 정확 해상도 선택, `#TITLE` 인젝션 및 비유한 값 가드
+  - `bundle_scanner`: 멀티바이트 UTF-8 난이도 라벨
+  - `media_exporter`: 예약 장치명/금지 문자 파일명 정제, FSB5 무복사/`drain`, 텍스처 가드, 포맷 정규화
 - **실제 게임 폴더 실측 (`H:\steam\steamapps\common\Sixtar Gate STARTRAIL`):**
-  - 번들 277개 스캔 → **총 277곡, 차트 2,247개**, 커버 275곡, 음원(`.bank`) 262곡 — **7,752 ms**
-  - 샘플 `'3yearcat' / 'SXGTBIN_02'`: BPM 175, 노트 126 (탭 112, 홀드 5, 게이트 9), BMS **1,604 바이트**, 커버 PNG 2,909,661 바이트, 오디오 FSB5 7,540,416 바이트 — **161 ms**
+  - 번들 277개 스캔 → **총 277곡, 차트 2,247개**, 커버 275곡, 음원(`.bank`) 262곡 — 기존 **7,752 ms**, 2026-12-20 재측정 콜드 **60,185 ms** / 워밍 **841 ms**
+  - 샘플 `'3yearcat' / 'SXGTBIN_02'`: BPM 175, 노트 126 (탭 112, 홀드 5, 게이트 9), BMS **1,604 바이트**, 커버 PNG 2,909,661 바이트, 오디오 FSB5 7,540,416 바이트 — 기존 **161 ms**, 2026-12-20 워밍 **178 ms** (콜드 **1,567 ms**)
 
 ## 빌드 및 패키징 명령
 ```powershell
-# 프론트엔드 의존성 설치 및 빌드
+# 프론트엔드 의존성 설치 및 빌드 (TypeScript 타입 검사 포함)
 Set-Location "H:\source\repos\startrail-bms-viewer-rs"
 npm install
 npm run build
 
-# Rust 릴리스 테스트 (실제 게임 폴더 실측 포함)
+# Rust 릴리스 테스트 (실제 게임 폴더 실측 포함) 및 정적 점검
 Set-Location "H:\source\repos\startrail-bms-viewer-rs\src-tauri"
 cargo test --release -- --nocapture
+cargo clippy --all-targets
 
 # Release 단일 .exe 패키징
 Set-Location "H:\source\repos\startrail-bms-viewer-rs"

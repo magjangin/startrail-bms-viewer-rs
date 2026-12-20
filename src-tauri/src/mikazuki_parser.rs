@@ -4,6 +4,7 @@ use crate::models::{BpmEvent, NoteKind, ParsedChart, ParsedNote};
 
 /// Sixtar Gate: STARTRAIL 공용 Mikazuki (`#MKV::10000`) 차트 파서.
 pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
+    let text = text.trim_start_matches('\u{FEFF}');
     let mut lanes: Vec<(String, String)> = Vec::new();
     let mut lane_index_by_uid: HashMap<String, usize> = HashMap::new();
 
@@ -26,7 +27,10 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
         if let Some(rest) = line.strip_prefix("#TPO::VAL:") {
             if let Ok(val) = rest.trim().parse::<f64>() {
-                offset_sec = val / 1000.0;
+                let sec = val / 1000.0;
+                if val.is_finite() && sec.is_finite() {
+                    offset_sec = sec;
+                }
             }
         } else if line.starts_with("#LNE::") {
             let uid = extract_token(line, "UID:");
@@ -44,19 +48,26 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
             lane_index_by_uid.insert(uid.to_string(), idx);
         } else if line.starts_with("#ARB::") {
             if !bpm_events.is_empty() {
-                current_beat += area_len_beats;
-                current_time_sec += area_len_beats * (240.0 / current_bpm);
+                let next_beat = current_beat + area_len_beats;
+                let next_time = current_time_sec + area_len_beats * (240.0 / current_bpm);
+                if next_beat.is_finite() && next_time.is_finite() {
+                    current_beat = next_beat;
+                    current_time_sec = next_time;
+                }
             }
 
             let bpm_str = extract_token(line, "BPM:");
             if let Ok(bpm) = bpm_str.parse::<f64>() {
-                if bpm > 0.0 {
+                if bpm.is_finite() && bpm > 0.0 && (240.0 / bpm).is_finite() {
                     if initial_bpm <= 0.0 {
                         initial_bpm = bpm;
                     }
-                    if bpm_events.is_empty() || (bpm - current_bpm).abs() > 0.001 {
+                    let ev_time = offset_sec + current_time_sec;
+                    if ev_time.is_finite()
+                        && (bpm_events.is_empty() || (bpm - current_bpm).abs() > 0.001)
+                    {
                         bpm_events.push(BpmEvent {
-                            time_sec: offset_sec + current_time_sec,
+                            time_sec: ev_time,
                             measure_beat: current_beat,
                             bpm,
                         });
@@ -67,11 +78,12 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
             if let Some((num, den)) = extract_bracket_pair(line, "LEN:[") {
                 if den > 0.0 {
-                    let beats_in_4 = num / den;
-                    area_len_beats = beats_in_4 / 4.0;
-                    if area_len_beats <= 0.0 {
-                        area_len_beats = 1.0;
-                    }
+                    let next_len = (num / den) / 4.0;
+                    area_len_beats = if next_len.is_finite() && next_len > 0.0 {
+                        next_len
+                    } else {
+                        1.0
+                    };
                 }
             }
         } else if line.starts_with("#NOT::") {
@@ -89,7 +101,11 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
             let beat_in_area = (beat_idx / beat_split) / 4.0;
             let abs_beat = current_beat + beat_in_area;
-            let abs_time = offset_sec + current_time_sec + (beat_idx / beat_split) * (60.0 / current_bpm);
+            let abs_time =
+                offset_sec + current_time_sec + (beat_idx / beat_split) * (60.0 / current_bpm);
+            if !abs_beat.is_finite() || !abs_time.is_finite() {
+                continue;
+            }
 
             let lnk: i32 = extract_token(line, "LNK:").parse().unwrap_or(0);
             let lane_name = lanes[lane_idx].1.clone();
@@ -103,7 +119,11 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
             };
 
             if lnk == 1 {
-                active_holds.insert(lane_idx, (abs_time, abs_beat, lane_name, kind));
+                if let Some((start_time, start_beat, start_lane, start_kind)) =
+                    active_holds.insert(lane_idx, (abs_time, abs_beat, lane_name, kind))
+                {
+                    push_unclosed_hold(&mut notes, lane_idx, start_time, start_beat, start_lane, start_kind);
+                }
             } else if lnk == 2 {
                 if let Some((start_time, start_beat, start_lane, start_kind)) =
                     active_holds.remove(&lane_idx)
@@ -149,42 +169,33 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
     // 짝이 안 닫힌 홀드 시작 노트 방어 처리
     for (lane_idx, (start_time, start_beat, start_lane, start_kind)) in active_holds {
-        notes.push(ParsedNote {
-            time_sec: start_time,
-            end_time_sec: start_time,
-            measure_beat: start_beat,
-            end_measure_beat: start_beat,
-            lane_index: lane_idx as i32,
-            lane_name: start_lane,
-            kind: if start_kind == NoteKind::Gate {
-                NoteKind::Gate
-            } else {
-                NoteKind::Tap
-            },
-        });
+        push_unclosed_hold(&mut notes, lane_idx, start_time, start_beat, start_lane, start_kind);
     }
 
     notes.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    let duration_sec = notes
-        .iter()
-        .map(|n| n.end_time_sec)
-        .fold(0.0_f64, f64::max);
     let duration_sec = if notes.is_empty() {
         current_time_sec
     } else {
-        duration_sec
+        notes.iter().map(|n| n.end_time_sec).fold(0.0_f64, f64::max)
     };
-    if initial_bpm <= 0.0 {
+    let duration_sec = if duration_sec.is_finite() {
+        duration_sec
+    } else {
+        0.0
+    };
+    if !initial_bpm.is_finite() || initial_bpm <= 0.0 {
         initial_bpm = 120.0;
     }
 
     let lane_names: Vec<String> = lanes.into_iter().map(|(_, lid)| lid).collect();
-    let raw_preview_text = if text.chars().count() <= 12000 {
-        text.to_string()
-    } else {
-        let mut s: String = text.chars().take(12000).collect();
-        s.push_str("\n... (생략됨)");
-        s
+    let raw_preview_text = match text.char_indices().nth(12000) {
+        None => text.to_string(),
+        Some((byte_idx, _)) => {
+            let mut s = String::with_capacity(byte_idx + 24);
+            s.push_str(&text[..byte_idx]);
+            s.push_str("\n... (생략됨)");
+            s
+        }
     };
 
     ParsedChart {
@@ -199,14 +210,37 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
     }
 }
 
+fn push_unclosed_hold(
+    notes: &mut Vec<ParsedNote>,
+    lane_idx: usize,
+    start_time: f64,
+    start_beat: f64,
+    start_lane: String,
+    start_kind: NoteKind,
+) {
+    notes.push(ParsedNote {
+        time_sec: start_time,
+        end_time_sec: start_time,
+        measure_beat: start_beat,
+        end_measure_beat: start_beat,
+        lane_index: lane_idx as i32,
+        lane_name: start_lane,
+        kind: if start_kind == NoteKind::Gate {
+            NoteKind::Gate
+        } else {
+            NoteKind::Tap
+        },
+    });
+}
+
 fn extract_token<'a>(line: &'a str, prefix: &str) -> &'a str {
     let Some(idx) = line.find(prefix) else {
         return "";
     };
     let rest = &line[idx + prefix.len()..];
     match rest.find('/') {
-        Some(end) => &rest[..end],
-        None => rest,
+        Some(end) => rest[..end].trim(),
+        None => rest.trim(),
     }
 }
 
@@ -218,5 +252,38 @@ fn extract_bracket_pair(line: &str, prefix: &str) -> Option<(f64, f64)> {
     let mut parts = inner.split(',');
     let a = parts.next()?.trim().parse::<f64>().ok()?;
     let b = parts.next()?.trim().parse::<f64>().ok()?;
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
     Some((a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_bom_non_finite_numbers_and_duplicate_lnk1() {
+        let raw = "\u{FEFF}#TPO::VAL:-50\n\
+#TPO::VAL:NaN\n\
+#TPO::VAL:inf\n\
+#LNE::UID:A/LID:LANE_LL\n\
+#ARB::BPM:150/LEN:[4,1]\n\
+#ARB::BPM:inf/LEN:[NaN,1]\n\
+#ARB::BPM:1e-320/LEN:[4,inf]\n\
+#NOT::PTR:A/VAL:[NaN,4]/LNK:0\n\
+#NOT::PTR:A/VAL:[0,1]/LNK:1\n\
+#NOT::PTR:A/VAL:[1,1]/LNK:1\n\
+#NOT::PTR:A/VAL:[2,1]/LNK:2\n";
+        let chart = parse("bom_song", "EZ", raw);
+        assert_eq!(chart.initial_bpm, 150.0);
+        assert!(chart.duration_sec.is_finite());
+        assert_eq!(chart.bpm_events.len(), 1);
+        // 첫 LNK:1이 버려지지 않고 탭 1개 + 두 번째 LNK:1~LNK:2 홀드 1개로 남아야 함
+        assert_eq!(chart.notes.len(), 2);
+        assert_eq!(chart.tap_count(), 1);
+        assert_eq!(chart.hold_count(), 1);
+        // 첫 줄 BOM이 제거되어 #TPO::VAL:-50이 정상 반영되어야 함
+        assert!((chart.bpm_events[0].time_sec - (-0.05)).abs() < 1e-9);
+    }
 }

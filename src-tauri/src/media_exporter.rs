@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -66,13 +67,15 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     None
 }
 
-/// Texture2D(Unity) → 상하 반전 RGBA → PNG 바이트
-pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> Option<Vec<u8>> {
-    let bundle = UnityBundle::open(bundle_path).ok()?;
-    let entry = bundle.main_assets_entry()?;
-    let bytes = bundle.entry_bytes(entry)?;
-    let sf = SerializedFile::parse(bytes).ok()?;
+/// 손상된 텍스처 헤더의 과대 할당(OOM) 방지용 차원 상한
+const MAX_TEXTURE_DIM: usize = 16384;
 
+/// 이미 파싱한 `SerializedFile`과 `UnityBundle`에서 커버 PNG를 추출한다 (번들 재오픈 방지).
+pub fn extract_cover_png_from_sf(
+    bundle: &UnityBundle,
+    sf: &SerializedFile<'_>,
+    preferred_asset: Option<&str>,
+) -> Option<Vec<u8>> {
     let pref_lower = preferred_asset.unwrap_or("").trim().to_ascii_lowercase();
     let mut chosen: Option<AssetValue> = None;
 
@@ -100,34 +103,43 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     }
 
     let tex = chosen?;
-    let width = tex.get("m_Width").and_then(AssetValue::as_i64)? as usize;
-    let height = tex.get("m_Height").and_then(AssetValue::as_i64)? as usize;
+    let width = usize::try_from(tex.get("m_Width").and_then(AssetValue::as_i64)?).ok()?;
+    let height = usize::try_from(tex.get("m_Height").and_then(AssetValue::as_i64)?).ok()?;
+    if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
+        return None;
+    }
     let fmt = tex.get("m_TextureFormat").and_then(AssetValue::as_i64)? as i32;
 
-    let mut img_bytes = tex
+    let img_bytes: &[u8] = tex
         .get("image data")
         .and_then(AssetValue::as_bytes)
-        .map(|b| b.to_vec())
-        .unwrap_or_default();
-
-    if img_bytes.is_empty() {
-        if let Some(sd) = tex.get("m_StreamData") {
+        .filter(|b| !b.is_empty())
+        .or_else(|| {
+            let sd = tex.get("m_StreamData")?;
             let offset = sd.get("offset").and_then(AssetValue::as_u64).unwrap_or(0);
             let size = sd.get("size").and_then(AssetValue::as_u64).unwrap_or(0);
             let path = sd.get("path").and_then(AssetValue::as_str).unwrap_or("");
             if size > 0 {
-                if let Some(res) = bundle.find_resource_bytes(path, offset, size) {
-                    img_bytes = res.to_vec();
-                }
+                bundle.find_resource_bytes(path, offset, size)
+            } else {
+                None
             }
-        }
-    }
+        })?;
     if img_bytes.is_empty() {
         return None;
     }
 
-    let rgba = decode_unity_texture(&img_bytes, width, height, fmt)?;
+    let rgba = decode_unity_texture(img_bytes, width, height, fmt)?;
     encode_flipped_png(&rgba, width as u32, height as u32)
+}
+
+/// Texture2D(Unity) → 상하 반전 RGBA → PNG 바이트
+pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> Option<Vec<u8>> {
+    let bundle = UnityBundle::open(bundle_path).ok()?;
+    let entry = bundle.main_assets_entry()?;
+    let bytes = bundle.entry_bytes(entry)?;
+    let sf = SerializedFile::parse(bytes).ok()?;
+    extract_cover_png_from_sf(&bundle, &sf, preferred_asset)
 }
 
 pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
@@ -147,81 +159,116 @@ fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
     out
 }
 
+fn min_block_compressed_bytes(w: usize, h: usize, bytes_per_block: usize) -> Option<usize> {
+    let bx = w.checked_add(3)? / 4;
+    let by = h.checked_add(3)? / 4;
+    bx.checked_mul(by)?.checked_mul(bytes_per_block)
+}
+
 fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || w > MAX_TEXTURE_DIM || h > MAX_TEXTURE_DIM {
+        return None;
+    }
     let count = w.checked_mul(h)?;
     match fmt {
         // RGB24
         3 => {
-            if data.len() < count * 3 {
+            let need = count.checked_mul(3)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for chunk in data[..count * 3].chunks_exact(3) {
+            let out_len = count.checked_mul(4)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(out_len).ok()?;
+            for chunk in data[..need].chunks_exact(3) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
         }
         // RGBA32
         4 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            Some(data[..count * 4].to_vec())
+            Some(data[..need].to_vec())
         }
         // ARGB32
         5 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(need).ok()?;
+            for c in data[..need].chunks_exact(4) {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
         }
         // BGRA32
         14 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(need).ok()?;
+            for c in data[..need].chunks_exact(4) {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
         }
         // DXT1 (BC1)
         10 => {
+            if data.len() < min_block_compressed_bytes(w, h, 8)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
         }
         // DXT5 (BC3)
         12 => {
+            if data.len() < min_block_compressed_bytes(w, h, 16)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
         }
         // BC7
         25 => {
+            if data.len() < min_block_compressed_bytes(w, h, 16)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
         }
         // ETC_RGB4
         34 => {
+            if data.len() < min_block_compressed_bytes(w, h, 8)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
         }
         // ETC2_RGB
         45 => {
+            if data.len() < min_block_compressed_bytes(w, h, 8)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
         }
         // ETC2_RGBA8
         47 => {
+            if data.len() < min_block_compressed_bytes(w, h, 16)? {
+                return None;
+            }
             let mut buf = vec![0u32; count];
             texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
             Some(u32_bgra_to_rgba(&buf))
@@ -231,11 +278,13 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
 }
 
 fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let row_bytes = (width as usize) * 4;
-    if rgba.len() < row_bytes * (height as usize) {
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let total = row_bytes.checked_mul(height as usize)?;
+    if rgba.len() < total {
         return None;
     }
-    let mut flipped = Vec::with_capacity(rgba.len());
+    let mut flipped = Vec::new();
+    flipped.try_reserve_exact(total).ok()?;
     for y in (0..height as usize).rev() {
         let start = y * row_bytes;
         flipped.extend_from_slice(&rgba[start..start + row_bytes]);
@@ -251,11 +300,18 @@ fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn extract_audio_fsb_from_bytes(mut bank_bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let fsb_idx = bank_bytes.windows(4).position(|w| w == b"FSB5")?;
+    if fsb_idx > 0 {
+        bank_bytes.drain(..fsb_idx);
+    }
+    Some(bank_bytes)
+}
+
 /// STARTRAIL FMOD `.bank` 파일에서 내장 `FSB5` 청크를 추출한다.
 pub fn extract_audio_fsb_from_bank(bank_path: &Path) -> Option<Vec<u8>> {
     let bank_bytes = fs::read(bank_path).ok()?;
-    let fsb_idx = bank_bytes.windows(4).position(|w| w == b"FSB5")?;
-    Some(bank_bytes[fsb_idx..].to_vec())
+    extract_audio_fsb_from_bytes(bank_bytes)
 }
 
 fn convert_fsb_with_ffmpeg(
@@ -394,6 +450,18 @@ fn is_reserved_device_name(name: &str) -> bool {
     }
 }
 
+fn normalize_audio_formats(formats: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for fmt in formats {
+        let f = fmt.trim().to_ascii_lowercase();
+        if matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") && seen.insert(f.clone()) {
+            out.push(f);
+        }
+    }
+    out
+}
+
 fn write_audio_formats(
     fsb_bytes: &[u8],
     ffmpeg: &Path,
@@ -401,21 +469,26 @@ fn write_audio_formats(
     formats: &[String],
     tag_song: Option<&SongEntry>,
     cover_png: Option<&[u8]>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
+    if formats.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let temp_fsb = unique_temp_path("fsb");
     fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
+    let mut tag_warnings = Vec::new();
     let res: Result<(), String> = (|| {
-        for fmt in formats {
-            let f = fmt.trim().to_ascii_lowercase();
-            if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
-                continue;
-            }
-            let out_path = PathBuf::from(format!("{}.{}", out_base.display(), f));
-            convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f)?;
+        for f in formats {
+            let mut os = OsString::from(out_base.as_os_str());
+            os.push(".");
+            os.push(f);
+            let out_path = PathBuf::from(os);
+            convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, f)?;
             if let Some(song) = tag_song {
-                let _ = embed_audio_tags(&out_path, song, cover_png);
+                if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
+                    tag_warnings.push(format!("오디오 태그 임베딩 실패 ({f}): {e}"));
+                }
             }
             written.push(out_path.to_string_lossy().to_string());
         }
@@ -424,13 +497,14 @@ fn write_audio_formats(
 
     let _ = fs::remove_file(&temp_fsb);
     res?;
-    Ok(written)
+    Ok((written, tag_warnings))
 }
 
 fn export_single_song(
     song: &SongEntry,
     out_root: &Path,
     options: &ExtractOptions,
+    valid_formats: &[String],
     ffmpeg: Option<&Path>,
     flat_base: Option<String>,
 ) -> SongExportResult {
@@ -459,6 +533,7 @@ fn export_single_song(
     };
 
     let created_dir = !dir.exists();
+    let should_remove_if_empty = !options.flat_layout && created_dir;
     if let Err(e) = fs::create_dir_all(&dir) {
         return SongExportResult {
             id: song.id.clone(),
@@ -471,17 +546,40 @@ fn export_single_song(
         };
     }
 
+    let need_audio =
+        !valid_formats.is_empty() && song.audio_bank_path.is_some() && ffmpeg.is_some();
+    let need_cover = options.include_cover || (options.embed_tags && need_audio);
+    let need_charts = options.include_bms || options.include_info;
+
+    // 커버와 차트가 같은 번들에 있으면 1회만 열고 SerializedFile을 공유한다.
+    let share_song_bundle = need_cover
+        && need_charts
+        && song.cover_bundle_path.as_deref() == Some(song.bundle_path.as_str());
+    let opened_bundle = if share_song_bundle {
+        UnityBundle::open(Path::new(&song.bundle_path)).ok()
+    } else {
+        None
+    };
+    let parsed_sf = opened_bundle.as_ref().and_then(|b| {
+        let entry = b.main_assets_entry()?;
+        let bytes = b.entry_bytes(entry)?;
+        SerializedFile::parse(bytes).ok()
+    });
+
     // 1. 커버 PNG (16:9 <곡ID>_jacket)
     let mut cover_png: Option<Vec<u8>> = None;
-    if options.include_cover || options.embed_tags {
-        if let Some(cb) = song.cover_bundle_path.as_deref() {
+    if need_cover {
+        if let (Some(b), Some(sf)) = (opened_bundle.as_ref(), parsed_sf.as_ref()) {
+            cover_png = extract_cover_png_from_sf(b, sf, song.cover_asset_name.as_deref());
+        } else if let Some(cb) = song.cover_bundle_path.as_deref() {
             cover_png = extract_cover_png(Path::new(cb), song.cover_asset_name.as_deref());
         }
         if options.include_cover {
             if let Some(ref png_bytes) = cover_png {
                 let p = dir.join(&cover_name);
-                if fs::write(&p, png_bytes).is_ok() {
-                    exported_files.push(p.to_string_lossy().to_string());
+                match fs::write(&p, png_bytes) {
+                    Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
+                    Err(e) => warnings.push(format!("커버 저장 실패 ({cover_name}): {e}")),
                 }
             } else {
                 warnings.push("커버 이미지를 찾지 못했습니다.".into());
@@ -490,38 +588,45 @@ fn export_single_song(
     }
 
     // 2. 음원 (<곡ID>.bank 내 FSB5 → FFmpeg)
-    if !options.formats.is_empty() {
+    if !valid_formats.is_empty() {
         if let Some(bp) = song.audio_bank_path.as_deref() {
-            if let Some(fsb) = extract_audio_fsb_from_bank(Path::new(bp)) {
-                if let Some(ff) = ffmpeg {
+            if let Some(ff) = ffmpeg {
+                if let Some(fsb) = extract_audio_fsb_from_bank(Path::new(bp)) {
                     match write_audio_formats(
                         &fsb,
                         ff,
                         &dir.join(&music_base),
-                        &options.formats,
+                        valid_formats,
                         if options.embed_tags { Some(song) } else { None },
                         cover_png.as_deref(),
                     ) {
-                        Ok(files) => exported_files.extend(files),
+                        Ok((files, tag_warns)) => {
+                            exported_files.extend(files);
+                            warnings.extend(tag_warns);
+                        }
                         Err(e) => warnings.push(e),
                     }
                 } else {
-                    warnings.push("FFmpeg를 찾지 못해 음원 변환을 건너뛰었습니다.".into());
+                    warnings.push("FMOD .bank에서 FSB5 헤더를 찾지 못했습니다.".into());
                 }
             } else {
-                warnings.push("FMOD .bank에서 FSB5 헤더를 찾지 못했습니다.".into());
+                warnings.push("FFmpeg를 찾지 못해 음원 변환을 건너뛰었습니다.".into());
             }
         } else {
             warnings.push("매칭되는 .bank 오디오 파일이 없습니다.".into());
         }
     }
 
-    // 3. 전 난이도 BMS
+    // 3. 전 난이도 BMS (번들당 1회만 오픈)
     let mut chart_meta = Vec::new();
-    if options.include_bms || options.include_info {
+    if need_charts {
+        let preopened = parsed_sf
+            .as_ref()
+            .map(|sf| (Path::new(&song.bundle_path), sf));
+        let loaded = bundle_scanner::load_charts_for_song(song, preopened);
         let mut used = HashSet::new();
-        for slot in &song.charts {
-            match bundle_scanner::load_chart(song, slot) {
+        for (slot, res) in song.charts.iter().zip(loaded) {
+            match res {
                 Ok(chart) => {
                     let bms_out = bms_exporter::to_bms(&chart, Some(&song.title));
                     warnings.extend(
@@ -539,9 +644,12 @@ fn export_single_song(
                             dup += 1;
                         }
                         let p = dir.join(&candidate);
-                        if fs::write(&p, bms_out.text.as_bytes()).is_ok() {
-                            exported_files.push(p.to_string_lossy().to_string());
-                            bms_count += 1;
+                        match fs::write(&p, bms_out.text.as_bytes()) {
+                            Ok(()) => {
+                                exported_files.push(p.to_string_lossy().to_string());
+                                bms_count += 1;
+                            }
+                            Err(e) => warnings.push(format!("BMS 저장 실패 ({candidate}): {e}")),
                         }
                     }
                     chart_meta.push(serde_json::json!({
@@ -562,8 +670,29 @@ fn export_single_song(
         }
     }
 
+    // 4. info.json (info.json 단독 추출도 성공하도록 빈 출력 검사 전에 기록)
+    if options.include_info {
+        let info_obj = serde_json::json!({
+            "id": song.id,
+            "title": song.title,
+            "hasCover": song.has_cover,
+            "hasAudio": song.has_audio,
+            "charts": chart_meta,
+        });
+        match serde_json::to_string_pretty(&info_obj) {
+            Ok(json) => {
+                let p = dir.join(&info_name);
+                match fs::write(&p, json.as_bytes()) {
+                    Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
+                    Err(e) => warnings.push(format!("info.json 저장 실패 ({info_name}): {e}")),
+                }
+            }
+            Err(e) => warnings.push(format!("info.json 직렬화 실패: {e}")),
+        }
+    }
+
     if exported_files.is_empty() {
-        if created_dir {
+        if should_remove_if_empty {
             let _ = fs::remove_dir(&dir);
         }
         return SongExportResult {
@@ -579,23 +708,6 @@ fn export_single_song(
                 warnings.join("; ")
             }),
         };
-    }
-
-    // 4. info.json
-    if options.include_info {
-        let info_obj = serde_json::json!({
-            "id": song.id,
-            "title": song.title,
-            "hasCover": song.has_cover,
-            "hasAudio": song.has_audio,
-            "charts": chart_meta,
-        });
-        if let Ok(json) = serde_json::to_string_pretty(&info_obj) {
-            let p = dir.join(&info_name);
-            if fs::write(&p, json.as_bytes()).is_ok() {
-                exported_files.push(p.to_string_lossy().to_string());
-            }
-        }
     }
 
     SongExportResult {
@@ -616,6 +728,7 @@ pub fn export_batch(
 ) -> ExtractBatchResult {
     let started = Instant::now();
     let ffmpeg = find_ffmpeg();
+    let valid_formats = normalize_audio_formats(&options.formats);
 
     // 평탄/폴더 레이아웃 모두 곡 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다.
     let mut flat_names: Vec<Option<String>> = vec![None; songs.len()];
@@ -635,7 +748,14 @@ pub fn export_batch(
         .par_iter()
         .enumerate()
         .map(|(i, s)| {
-            export_single_song(s, out_root, options, ffmpeg.as_deref(), flat_names[i].clone())
+            export_single_song(
+                s,
+                out_root,
+                options,
+                &valid_formats,
+                ffmpeg.as_deref(),
+                flat_names[i].clone(),
+            )
         })
         .collect();
 
@@ -671,5 +791,24 @@ mod tests {
         assert_eq!(sanitize_file_name("  trailing. . "), "trailing");
         assert_eq!(sanitize_file_name("..."), "untitled");
         assert_eq!(sanitize_file_name(&"가".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn fsb_extract_and_texture_guards_work() {
+        assert_eq!(
+            extract_audio_fsb_from_bytes(b"FSB5payload".to_vec()),
+            Some(b"FSB5payload".to_vec())
+        );
+        assert_eq!(
+            extract_audio_fsb_from_bytes(b"HDR\0FSB5data".to_vec()),
+            Some(b"FSB5data".to_vec())
+        );
+        assert_eq!(extract_audio_fsb_from_bytes(b"NOPE".to_vec()), None);
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 10).is_none());
+        assert!(decode_unity_texture(&[0u8; 16], MAX_TEXTURE_DIM + 1, 4, 4).is_none());
+        assert_eq!(
+            normalize_audio_formats(&["OGG".into(), "ogg".into(), "bogus".into(), " flac ".into()]),
+            vec!["ogg", "flac"]
+        );
     }
 }

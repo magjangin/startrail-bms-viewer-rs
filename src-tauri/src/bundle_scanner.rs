@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -36,12 +37,17 @@ pub fn normalize_game_root(input: Option<&str>) -> String {
 
 fn format_difficulty_label(song_id: &str, chart_name: &str) -> String {
     let mut rest = chart_name;
-    if rest.len() > 8 && rest[..8].eq_ignore_ascii_case("SXGTBIN_") {
+    if rest
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("SXGTBIN_"))
+    {
         rest = &rest[8..];
     }
     let song_prefix = format!("{song_id}_");
     if rest.len() > song_prefix.len()
-        && rest[..song_prefix.len()].eq_ignore_ascii_case(&song_prefix)
+        && rest
+            .get(..song_prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&song_prefix))
     {
         rest = &rest[song_prefix.len()..];
     }
@@ -86,38 +92,59 @@ fn inspect_startrail_bundle(
     let mut chart_names: Vec<String> = Vec::new();
     let mut found_cover_name: Option<String> = None;
 
-    if let Ok(bundle) = UnityBundle::open_assets_only(&bundle_path) {
-        if let Some(entry) = bundle.main_assets_entry() {
-            if let Some(bytes) = bundle.entry_bytes(entry) {
-                if let Ok(sf) = SerializedFile::parse(bytes) {
-                    for obj in &sf.objects {
-                        match obj.class_id {
-                            CLASS_TEXT_ASSET => {
-                                if let Some(name) = sf.read_object_name(obj) {
-                                    if name.len() >= 8
-                                        && name[..8].eq_ignore_ascii_case("SXGTBIN_")
-                                    {
-                                        chart_names.push(name);
+    match UnityBundle::open_assets_only(&bundle_path) {
+        Ok(bundle) => {
+            if let Some(entry) = bundle.main_assets_entry() {
+                if let Some(bytes) = bundle.entry_bytes(entry) {
+                    match SerializedFile::parse(bytes) {
+                        Ok(sf) => {
+                            for obj in &sf.objects {
+                                match obj.class_id {
+                                    CLASS_TEXT_ASSET => {
+                                        if let Some(name) = sf.read_object_name(obj) {
+                                            if name
+                                                .get(..8)
+                                                .is_some_and(|p| p.eq_ignore_ascii_case("SXGTBIN_"))
+                                            {
+                                                chart_names.push(name);
+                                            }
+                                        }
                                     }
+                                    CLASS_TEXTURE2D => {
+                                        if let Some(name) = sf.read_object_name(obj) {
+                                            let already_exact = found_cover_name
+                                                .as_deref()
+                                                .is_some_and(|cur| {
+                                                    cur.eq_ignore_ascii_case(&expected_cover)
+                                                });
+                                            let is_better_cover =
+                                                name.eq_ignore_ascii_case(&expected_cover)
+                                                    || (!already_exact
+                                                        && (found_cover_name.is_none()
+                                                            || name
+                                                                .to_ascii_lowercase()
+                                                                .contains("jacket")));
+                                            if is_better_cover {
+                                                found_cover_name = Some(name);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
-                            CLASS_TEXTURE2D => {
-                                if let Some(name) = sf.read_object_name(obj) {
-                                    if name.eq_ignore_ascii_case(&expected_cover) {
-                                        found_cover_name = Some(name);
-                                    } else if found_cover_name.is_none()
-                                        || name.to_ascii_lowercase().contains("jacket")
-                                    {
-                                        found_cover_name = Some(name);
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
+                        Err(e) => eprintln!(
+                            "[startrail] SerializedFile 파싱 실패 ({}): {e}",
+                            bundle_path.display()
+                        ),
                     }
                 }
             }
         }
+        Err(e) => eprintln!(
+            "[startrail] 번들 스캔 실패 ({}): {e}",
+            bundle_path.display()
+        ),
     }
 
     chart_names.sort_by(|a, b| {
@@ -221,6 +248,40 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
     Ok((songs, bundle_count))
 }
 
+pub fn read_text_assets_from_sf(
+    sf: &SerializedFile<'_>,
+    asset_names: &[&str],
+) -> HashMap<String, String> {
+    let wanted: HashSet<String> = asset_names
+        .iter()
+        .map(|n| n.to_ascii_lowercase())
+        .collect();
+    let mut found = HashMap::with_capacity(wanted.len());
+    if wanted.is_empty() {
+        return found;
+    }
+
+    for obj in sf.objects_of_class(CLASS_TEXT_ASSET) {
+        let Ok(val) = sf.read_object(obj) else {
+            continue;
+        };
+        let Some(name) = val.get("m_Name").and_then(AssetValue::as_str) else {
+            continue;
+        };
+        let key = name.to_ascii_lowercase();
+        if wanted.contains(&key) && !found.contains_key(&key) {
+            if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
+                found.insert(key, String::from_utf8_lossy(script).to_string());
+                if found.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
 pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<String>, String> {
     let bundle = UnityBundle::open_assets_only(bundle_path)?;
     let entry = bundle.main_assets_entry().ok_or_else(|| {
@@ -233,30 +294,117 @@ pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<St
         .entry_bytes(entry)
         .ok_or_else(|| format!("번들 엔트리 바이트 읽기 실패: {}", bundle_path.display()))?;
     let sf = SerializedFile::parse(bytes)?;
-
-    for obj in sf.objects_of_class(CLASS_TEXT_ASSET) {
-        let Ok(val) = sf.read_object(obj) else {
-            continue;
-        };
-        let Some(name) = val.get("m_Name").and_then(AssetValue::as_str) else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case(asset_name) {
-            if let Some(script) = val.get("m_Script").and_then(AssetValue::as_text_bytes) {
-                return Ok(Some(String::from_utf8_lossy(script).to_string()));
-            }
-        }
-    }
-    Ok(None)
+    let mut map = read_text_assets_from_sf(&sf, &[asset_name]);
+    Ok(map.remove(&asset_name.to_ascii_lowercase()))
 }
 
-pub fn load_chart(song: &SongEntry, slot: &ChartSlot) -> Result<ParsedChart, String> {
-    let raw = read_text_asset(Path::new(&slot.bundle_path), &slot.name)?
-        .ok_or_else(|| format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name))?;
+pub fn load_chart_from_raw(song: &SongEntry, slot: &ChartSlot, raw: String) -> ParsedChart {
     let plain = if lyrebird::looks_encrypted(&raw) {
         lyrebird::decrypt(&raw)
     } else {
         raw
     };
-    Ok(mikazuki_parser::parse(&song.id, &slot.name, &plain))
+    mikazuki_parser::parse(&song.id, &slot.name, &plain)
+}
+
+#[cfg(test)]
+pub fn load_chart(song: &SongEntry, slot: &ChartSlot) -> Result<ParsedChart, String> {
+    let raw = read_text_asset(Path::new(&slot.bundle_path), &slot.name)?
+        .ok_or_else(|| format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name))?;
+    Ok(load_chart_from_raw(song, slot, raw))
+}
+
+/// 한 곡의 모든 차트를 번들당 최대 1회만 열어 로드한다.
+/// 이미 열어 둔 `(경로, SerializedFile)`이 있으면 해당 번들은 재오픈/재파싱하지 않는다.
+pub fn load_charts_for_song(
+    song: &SongEntry,
+    preopened_sf: Option<(&Path, &SerializedFile<'_>)>,
+) -> Vec<Result<ParsedChart, String>> {
+    let mut results: Vec<Option<Result<ParsedChart, String>>> = vec![None; song.charts.len()];
+    let mut by_bundle: HashMap<&str, Vec<(usize, &ChartSlot)>> = HashMap::new();
+
+    for (idx, slot) in song.charts.iter().enumerate() {
+        by_bundle
+            .entry(slot.bundle_path.as_str())
+            .or_default()
+            .push((idx, slot));
+    }
+
+    for (bundle_str, slots) in by_bundle {
+        let bundle_path = Path::new(bundle_str);
+        let names: Vec<&str> = slots.iter().map(|(_, s)| s.name.as_str()).collect();
+
+        let assets_res = if let Some((open_path, sf)) = preopened_sf {
+            if open_path == bundle_path {
+                Ok(read_text_assets_from_sf(sf, &names))
+            } else {
+                open_and_read_text_assets(bundle_path, &names)
+            }
+        } else {
+            open_and_read_text_assets(bundle_path, &names)
+        };
+
+        match assets_res {
+            Ok(assets) => {
+                for (idx, slot) in slots {
+                    let key = slot.name.to_ascii_lowercase();
+                    results[idx] = Some(match assets.get(&key) {
+                        Some(raw) => Ok(load_chart_from_raw(song, slot, raw.clone())),
+                        None => Err(format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name)),
+                    });
+                }
+            }
+            Err(e) => {
+                for (idx, _) in slots {
+                    results[idx] = Some(Err(e.clone()));
+                }
+            }
+        }
+    }
+
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            r.unwrap_or_else(|| {
+                Err(format!(
+                    "STARTRAIL 차트 '{}'를 로드하지 못했습니다.",
+                    song.charts[i].name
+                ))
+            })
+        })
+        .collect()
+}
+
+fn open_and_read_text_assets(
+    bundle_path: &Path,
+    asset_names: &[&str],
+) -> Result<HashMap<String, String>, String> {
+    let bundle = UnityBundle::open_assets_only(bundle_path)?;
+    let entry = bundle.main_assets_entry().ok_or_else(|| {
+        format!(
+            "SerializedFile 엔트리를 찾지 못했습니다: {}",
+            bundle_path.display()
+        )
+    })?;
+    let bytes = bundle
+        .entry_bytes(entry)
+        .ok_or_else(|| format!("번들 엔트리 바이트 읽기 실패: {}", bundle_path.display()))?;
+    let sf = SerializedFile::parse(bytes)?;
+    Ok(read_text_assets_from_sf(&sf, asset_names))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_difficulty_label_handles_multibyte_utf8() {
+        assert_eq!(format_difficulty_label("곡아이디", "가나다라마바사"), "가나다라마바사");
+        assert_eq!(
+            format_difficulty_label("테스트", "SXGTBIN_테스트_한글난이도"),
+            "한글난이도"
+        );
+        assert_eq!(format_difficulty_label("song", "SXGTBIN_song_05_Q"), "05_Q");
+    }
 }

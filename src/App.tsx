@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -39,8 +39,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SongDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailReloadTick, setDetailReloadTick] = useState(0);
   const [activeTab, setActiveTab] = useState<"bms" | "raw" | "extract">("bms");
   const [selectedChartIdx, setSelectedChartIdx] = useState(0);
+  const indexReqIdRef = useRef(0);
 
   // 추출 설정
   const [outputDir, setOutputDir] = useState("H:\\STARTRAIL_Export_RS");
@@ -57,54 +59,72 @@ export default function App() {
   const [statusNote, setStatusNote] = useState("준비됨");
 
   const runIndex = useCallback(
-    async (overridePath?: string) => {
+    async (overridePath?: string, isCancelled?: () => boolean) => {
+      const reqId = ++indexReqIdRef.current;
       setLoadingIndex(true);
       setStatusNote("STARTRAIL Unity 번들 병렬 스캔 중...");
       try {
         const res = await invoke<IndexResponse>("load_library", {
           path: (overridePath ?? gamePath) || null,
         });
+        if (isCancelled?.() || reqId !== indexReqIdRef.current) return;
         setIndexData(res);
         setCheckedIds(new Set());
+        setDetail(null);
+        setSelectedChartIdx(0);
         setStatusNote(
           `스캔 완료: ${res.totalSongs}곡 (${res.totalCharts}개 차트, 커버 ${res.coverSongs}곡, 음원 ${res.audioSongs}곡, 번들 ${res.bundleCount}개) — ${res.durationMs} ms`
         );
         if (res.songs.length > 0) {
           setSelectedId(res.songs[0].id);
+          setDetailReloadTick((n) => n + 1);
         } else {
           setSelectedId(null);
-          setDetail(null);
         }
       } catch (e) {
-        setStatusNote(`스캔 실패: ${String(e)}`);
+        if (!isCancelled?.() && reqId === indexReqIdRef.current) {
+          setStatusNote(`스캔 실패: ${String(e)}`);
+        }
       } finally {
-        setLoadingIndex(false);
+        if (!isCancelled?.() && reqId === indexReqIdRef.current) {
+          setLoadingIndex(false);
+        }
       }
     },
     [gamePath]
   );
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
         const [defPath, ff] = await invoke<[string, string | null]>(
           "get_default_paths"
         );
+        if (cancelled) return;
         setGamePath(defPath);
         setFfmpegPath(ff);
-        await runIndex(defPath);
+        await runIndex(defPath, () => cancelled);
       } catch (e) {
-        setStatusNote(`초기화 실패: ${String(e)}`);
+        if (!cancelled) setStatusNote(`초기화 실패: ${String(e)}`);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
+    // 초기 마운트 시 1회만 기본 경로를 조회해 스캔한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setLoadingDetail(false);
       return;
     }
     let cancelled = false;
+    setDetail(null);
+    setSelectedChartIdx(0);
     setLoadingDetail(true);
     void (async () => {
       try {
@@ -129,7 +149,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, detailReloadTick]);
 
   const filteredSongs = useMemo(() => {
     if (!indexData) return [];
@@ -187,25 +207,33 @@ export default function App() {
   };
 
   const handleBrowseGame = async () => {
-    const picked = await open({
-      title: "Sixtar Gate: STARTRAIL 게임 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setGamePath(picked);
-      await runIndex(picked);
+    try {
+      const picked = await open({
+        title: "Sixtar Gate: STARTRAIL 게임 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setGamePath(picked);
+        await runIndex(picked);
+      }
+    } catch (e) {
+      setStatusNote(`폴더 선택 실패: ${String(e)}`);
     }
   };
 
   const handleBrowseOut = async () => {
-    const picked = await open({
-      title: "추출할 출력 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setOutputDir(picked);
+    try {
+      const picked = await open({
+        title: "추출할 출력 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setOutputDir(picked);
+      }
+    } catch (e) {
+      setStatusNote(`출력 폴더 선택 실패: ${String(e)}`);
     }
   };
 
@@ -223,8 +251,9 @@ export default function App() {
     if (!activeChart || !selectedSong || savingBms) return;
     setSavingBms(true);
     try {
+      const safeName = activeChart.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
       const target = await save({
-        defaultPath: `${activeChart.name}.bms`,
+        defaultPath: `${safeName}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
       });
       if (!target) return;
@@ -249,6 +278,7 @@ export default function App() {
   };
 
   const handleExtract = async () => {
+    if (exporting) return;
     const ids =
       checkedIds.size > 0
         ? Array.from(checkedIds)
@@ -311,6 +341,9 @@ export default function App() {
             className="text-input"
             value={gamePath}
             onChange={(e) => setGamePath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !loadingIndex) void runIndex();
+            }}
             placeholder="Sixtar Gate: STARTRAIL 게임 설치 폴더 경로"
           />
           <button
@@ -473,7 +506,7 @@ export default function App() {
                 추출 설정
               </button>
             </div>
-            {activeTab === "bms" && activeChart && (
+            {activeTab === "bms" && !loadingDetail && activeChart && (
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 <button className="btn" onClick={() => void handleCopyBms()}>
                   <Copy size={13} />
@@ -554,6 +587,9 @@ export default function App() {
                         {activeChart.channelCounts["14"] ?? 0}) / Ch15(
                         {activeChart.channelCounts["15"] ?? 0}) / Ch18(
                         {activeChart.channelCounts["18"] ?? 0})
+                        {(activeChart.channelCounts["16"] ?? 0) > 0
+                          ? ` / Ch16(${activeChart.channelCounts["16"]})`
+                          : ""}
                       </span>
                     </div>
 
@@ -569,8 +605,22 @@ export default function App() {
               </>
             )}
 
-            {activeTab === "raw" && activeChart && (
-              <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+            {activeTab === "raw" && (
+              <>
+                {loadingDetail && (
+                  <div style={{ color: "#8b9bb4" }}>
+                    번들에서 SXGTBIN 차트 복호화 및 Mikazuki 파싱 중...
+                  </div>
+                )}
+                {!loadingDetail && detail && detail.charts.length === 0 && (
+                  <div style={{ color: "#8b9bb4", padding: 20 }}>
+                    표시할 복호화 원문이 없습니다.
+                  </div>
+                )}
+                {!loadingDetail && activeChart && (
+                  <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+                )}
+              </>
             )}
 
             {activeTab === "extract" && (

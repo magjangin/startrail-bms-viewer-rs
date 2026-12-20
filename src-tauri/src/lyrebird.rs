@@ -4,14 +4,16 @@
 const BOX_SIZE: usize = 8;
 
 pub fn looks_encrypted(text: &str) -> bool {
-    if text.trim().is_empty() {
+    let trimmed = text.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.is_empty() {
         return false;
     }
-    let head: String = text.chars().take(40).collect();
+    let head: String = trimmed.chars().take(40).collect();
     !head.contains("#MKV::") && !head.contains("#BPM") && head.contains('X')
 }
 
 pub fn decrypt(raw: &str) -> String {
+    let raw = raw.trim_start_matches('\u{FEFF}');
     if raw.is_empty() {
         return String::new();
     }
@@ -56,4 +58,22 @@ fn decode_ascii(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_utf8_bom_and_leading_whitespace() {
+        assert!(!looks_encrypted("\u{FEFF}#MKV::10000\n#TPO::VAL:0"));
+        assert!(!looks_encrypted("   \n\t#MKV::10000\n#TPO::VAL:0"));
+        assert!(!looks_encrypted("\u{FEFF}   "));
+        // "AB" 역순 = "BA" -> "66X65X" + "FF" -> 8자 뒤집기 = "FFX56X66"
+        let enc = "FFX56X66";
+        assert!(looks_encrypted(&format!("\u{FEFF}{enc}")));
+        assert_eq!(decrypt(&format!("\u{FEFF}{enc}")), "AB");
+        assert_eq!(decrypt("\u{FEFF}\r\nFFX56\r\nX66"), "AB");
+        assert_eq!(decrypt("\u{FEFF}"), "");
+    }
 }
