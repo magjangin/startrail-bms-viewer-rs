@@ -166,7 +166,11 @@ async fn export_songs(
 ) -> Result<ExtractBatchResult, String> {
     let songs: Vec<SongEntry> = {
         let map = state.songs_by_id.lock().unwrap_or_else(|e| e.into_inner());
-        ids.iter().filter_map(|u| map.get(u).cloned()).collect()
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        ids.iter()
+            .filter(|u| seen.insert(u.as_str()))
+            .filter_map(|u| map.get(u).cloned())
+            .collect()
     };
     if songs.is_empty() {
         return Err("추출할 곡이 없습니다.".into());
@@ -186,8 +190,12 @@ async fn export_songs(
 
 #[tauri::command]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("저장 경로가 비어 있습니다.".into());
+    }
     let bytes = content.as_bytes();
-    fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
+    fs::write(trimmed, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
 }
 

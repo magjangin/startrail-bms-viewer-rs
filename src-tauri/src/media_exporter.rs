@@ -147,8 +147,17 @@ pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
     format!("data:image/png;base64,{b64}")
 }
 
-fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pixels.len() * 4);
+fn alloc_u32_buf(count: usize) -> Option<Vec<u32>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).ok()?;
+    buf.resize(count, 0);
+    Some(buf)
+}
+
+fn u32_bgra_to_rgba(pixels: &[u32]) -> Option<Vec<u8>> {
+    let byte_len = pixels.len().checked_mul(4)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(byte_len).ok()?;
     for &p in pixels {
         let b = (p & 0xFF) as u8;
         let g = ((p >> 8) & 0xFF) as u8;
@@ -156,7 +165,7 @@ fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
         let a = ((p >> 24) & 0xFF) as u8;
         out.extend_from_slice(&[r, g, b, a]);
     }
-    out
+    Some(out)
 }
 
 fn min_block_compressed_bytes(w: usize, h: usize, bytes_per_block: usize) -> Option<usize> {
@@ -180,7 +189,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             let out_len = count.checked_mul(4)?;
             let mut out = Vec::new();
             out.try_reserve_exact(out_len).ok()?;
-            for chunk in data[..need].chunks_exact(3) {
+            for chunk in data[..need].as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
@@ -201,7 +210,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             }
             let mut out = Vec::new();
             out.try_reserve_exact(need).ok()?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
@@ -214,7 +223,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             }
             let mut out = Vec::new();
             out.try_reserve_exact(need).ok()?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
@@ -224,54 +233,54 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             if data.len() < min_block_compressed_bytes(w, h, 8)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // DXT5 (BC3)
         12 => {
             if data.len() < min_block_compressed_bytes(w, h, 16)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // BC7
         25 => {
             if data.len() < min_block_compressed_bytes(w, h, 16)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC_RGB4
         34 => {
             if data.len() < min_block_compressed_bytes(w, h, 8)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC2_RGB
         45 => {
             if data.len() < min_block_compressed_bytes(w, h, 8)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC2_RGBA8
         47 => {
             if data.len() < min_block_compressed_bytes(w, h, 16)? {
                 return None;
             }
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         _ => None,
     }
@@ -414,10 +423,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     if s.chars().count() > 120 {
         s = s.chars().take(120).collect();
     }
-    s = s
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
-        .to_string();
+    s = s.trim().trim_end_matches(['.', ' ']).to_string();
     if s.is_empty() {
         s = "untitled".to_string();
     }
@@ -548,7 +554,9 @@ fn export_single_song(
 
     let need_audio =
         !valid_formats.is_empty() && song.audio_bank_path.is_some() && ffmpeg.is_some();
-    let need_cover = options.include_cover || (options.embed_tags && need_audio);
+    // WAV는 태그/커버를 임베딩하지 않으므로 WAV 단독 추출 시 불필요한 번들 오픈·커버 디코딩을 건너뛴다.
+    let will_embed_tags = options.embed_tags && valid_formats.iter().any(|f| f != "wav");
+    let need_cover = options.include_cover || (will_embed_tags && need_audio);
     let need_charts = options.include_bms || options.include_info;
 
     // 커버와 차트가 같은 번들에 있으면 1회만 열고 SerializedFile을 공유한다.

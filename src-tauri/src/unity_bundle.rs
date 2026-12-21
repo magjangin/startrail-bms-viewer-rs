@@ -151,7 +151,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} need={} len={}",
@@ -386,7 +386,11 @@ impl UnityBundle {
             if file_len < comp_info_size {
                 return Err("번들 블록 정보 영역이 잘렸습니다.".into());
             }
-            (file_len - comp_info_size, header_end)
+            let info_pos = file_len - comp_info_size;
+            if info_pos < header_end {
+                return Err("번들 블록 정보 영역이 헤더와 겹칩니다.".into());
+            }
+            (info_pos, header_end)
         } else {
             let end = header_end
                 .checked_add(comp_info_size)
@@ -526,6 +530,9 @@ impl UnityBundle {
                 return Err("번들 블록 정보 영역이 잘렸습니다.".into());
             }
             let info_start = raw.len() - comp_info_size;
+            if info_start < header_end {
+                return Err("번들 블록 정보 영역이 헤더와 겹칩니다.".into());
+            }
             (&raw[info_start..], header_end, info_start)
         } else {
             let end = header_end
@@ -1087,6 +1094,19 @@ mod lzma_block_tests {
         raw7.extend_from_slice(&0x80u32.to_be_bytes());
         // 현재 길이 36 -> 16바이트 정렬 시 48로 넘어감 (파일 절단)
         assert!(UnityBundle::from_bytes_inner(&raw7, false).is_err());
+
+        // info_at_end 블록 정보가 헤더와 겹치는 손상 번들 거부
+        let mut raw_overlap = Vec::new();
+        raw_overlap.extend_from_slice(b"UnityFS\0");
+        raw_overlap.extend_from_slice(&6u32.to_be_bytes());
+        raw_overlap.extend_from_slice(b"5\0");
+        raw_overlap.extend_from_slice(b"2\0");
+        raw_overlap.extend_from_slice(&40i64.to_be_bytes());
+        raw_overlap.extend_from_slice(&32u32.to_be_bytes()); // comp_info_size: 40 - 32 = 8 < header_end(36)
+        raw_overlap.extend_from_slice(&32u32.to_be_bytes());
+        raw_overlap.extend_from_slice(&0x80u32.to_be_bytes());
+        raw_overlap.resize(40, 0);
+        assert!(UnityBundle::from_bytes_inner(&raw_overlap, false).is_err());
     }
 
     #[test]

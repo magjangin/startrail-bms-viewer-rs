@@ -15,15 +15,15 @@
 - **Rust 백엔드 (`src-tauri/src/`):**
   - `unity_bundle.rs`: 순수 Rust UnityFS(LZ4/LZMA) + `SerializedFile` TypeTree 파서.
     - **성능 최적화 (Seek+Read 스트리밍):** STARTRAIL 번들은 1곡당 최대 ~98 MB(전체 277개 약 9.5 GB, 대용량 `.resS` BGA 포함)이므로 `open_assets_only()`가 파일 전체를 읽지 않고 헤더·블록 테이블·SerializedFile 구간만 `File::seek` + `read_exact`로 부분 읽기 수행 → 277개 병렬(`rayon`) 스캔 시간이 83.3초 → **7.75초**(워밍 캐시 기준)로 약 10.7배 단축.
-    - **안전 가드:** LZMA 5바이트 props·단일 블록 512 MiB 상한·사전 예약 상한, `format_ver >= 7` 정렬 절단 및 `checked_add`/`try_from` 오프셋 오버플로 가드, `info_at_end` 블록 경계(`data_end = info_pos`), `read_count_i32/u32`, `read_object_name` 음수 길이 거부, TypeTree 재귀 깊이(64) 및 크기 0 `Array` 루프 가드, 빈 `source_path`의 `.resS` 오매칭 방지.
+    - **안전 가드:** LZMA 5바이트 props·단일 블록 512 MiB 상한·사전 예약 상한, `format_ver >= 7` 정렬 절단 및 `checked_add`/`try_from` 오프셋 오버플로 가드, `info_at_end` 블록 경계(`data_end = info_pos`) 및 헤더 중첩(`info_pos < header_end`) 거부, `read_count_i32/u32`, `read_object_name` 음수 길이 거부, TypeTree 재귀 깊이(64) 및 크기 0 `Array` 루프 가드, 빈 `source_path`의 `.resS` 오매칭 방지.
   - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (UTF-8 BOM 제거 → `\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
   - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서. UTF-8 BOM 제거, `NaN`/`Infinity` 수치 가드, 중복 `LNK:1` 홀드 시작점의 탭/게이트 보존.
   - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`11, 12, 13, 14, 15, 18` 채널, `GateMarker` 제외, 일반 홀드 `02`/`03`, 게이트 `04`/`05`, 192틱 GCD 축약, 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`, `#TITLE` 개행·제어문자 제거로 헤더 인젝션 방지, 비유한/0 이하 BPM·beat 가드 및 마디 번호 음수 래핑 방지).
   - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱(UTF-8 문자 경계 안전 접두 검사, 정확 일치 `<곡ID>_jacket` 덮어쓰기 방지, 번들/SerializedFile 파싱 오류 `stderr` 로깅) 및 번들당 1회 오픈으로 전 난이도를 로드하는 `load_charts_for_song`.
-  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, `lofty` 태그 오류 경고 수집), `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
-  - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트. `Mutex` 포이즈닝 복구, `open_folder` 디렉터리 검사, `export_songs` 빈 출력 경로 가드, `load_song_detail` 단일 번들/`SerializedFile` 공유.
+  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, `try_reserve_exact` OOM 방지 할당, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, `lofty` 태그 오류 경고 수집), WAV 단독 추출 시 불필요한 커버/번들 오픈 생략, `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
+  - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트. `Mutex` 포이즈닝 복구, `open_folder` 디렉터리 검사, `save_text_file` 빈 경로 가드, `export_songs` 빈 출력 경로·중복 ID 제거 가드, `load_song_detail` 단일 번들/`SerializedFile` 공유.
 - **React 프론트엔드 (`src/`):**
-  - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔·Enter 실행, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그). `useRef` 스캔 요청 번호·`StrictMode` 취소 가드로 레이스 방지, 곡 전환 시 이전 `detail` 즉시 초기화, 파일 다이얼로그 오류 처리.
+  - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔·Enter 실행, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그). `useRef` 스캔 요청 번호·`StrictMode` 취소 가드로 레이스 방지, 곡 전환 시 이전 `detail` 즉시 초기화, 파일 다이얼로그 오류 처리, `.bms` 단건 저장 시 Windows 예약 장치명·금지 문자·끝 공백/마침표 정제(`sanitizeSaveFileName`), 난이도 탭 인덱스 복합 키.
 - **Tauri 설정:** Vite dev port `1428`, identifier `com.hwayoungwang.startrail-bms-viewer-rs`, productName `STARTRAIL BMS Viewer RS`.
 
 ## 실측 검증 결과 (`cargo test --release -- --nocapture`)

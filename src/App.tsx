@@ -26,6 +26,24 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["cover", "커버 있음"],
 ];
 
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+
+function sanitizeSaveFileName(name: string): string {
+  let s = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
+  const chars = Array.from(s);
+  if (chars.length > 120) {
+    s = chars.slice(0, 120).join("");
+  }
+  s = s.trim().replace(/[. ]+$/, "");
+  if (!s) s = "chart";
+  const dotIdx = s.indexOf(".");
+  const stem = (dotIdx === -1 ? s : s.slice(0, dotIdx)).trimEnd();
+  if (RESERVED_DEVICE_RE.test(stem)) {
+    s = dotIdx === -1 ? `${s}_` : `${s.slice(0, dotIdx)}_${s.slice(dotIdx)}`;
+  }
+  return s;
+}
+
 export default function App() {
   const [gamePath, setGamePath] = useState("");
   const [ffmpegPath, setFfmpegPath] = useState<string | null>(null);
@@ -251,7 +269,7 @@ export default function App() {
     if (!activeChart || !selectedSong || savingBms) return;
     setSavingBms(true);
     try {
-      const safeName = activeChart.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+      const safeName = sanitizeSaveFileName(activeChart.name);
       const target = await save({
         defaultPath: `${safeName}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
@@ -549,7 +567,7 @@ export default function App() {
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                         {detail!.charts.map((c, idx) => (
                           <button
-                            key={c.name}
+                            key={`${c.name}-${idx}`}
                             className={`pill ${
                               selectedChartIdx === idx ? "active" : ""
                             }`}
