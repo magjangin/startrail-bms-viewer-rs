@@ -44,7 +44,6 @@ pub struct ParsedNote {
     pub end_time_sec: f64,
     pub measure_beat: f64,
     pub end_measure_beat: f64,
-    pub lane_index: i32,
     pub lane_name: String,
     pub kind: NoteKind,
 }

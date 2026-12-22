@@ -599,15 +599,13 @@ export default function App() {
                         {activeChart.gateCount})
                       </span>
                       <span>
-                        채널: Ch11({activeChart.channelCounts["11"] ?? 0}) /
-                        Ch12({activeChart.channelCounts["12"] ?? 0}) / Ch13(
-                        {activeChart.channelCounts["13"] ?? 0}) / Ch14(
-                        {activeChart.channelCounts["14"] ?? 0}) / Ch15(
-                        {activeChart.channelCounts["15"] ?? 0}) / Ch18(
-                        {activeChart.channelCounts["18"] ?? 0})
-                        {(activeChart.channelCounts["16"] ?? 0) > 0
-                          ? ` / Ch16(${activeChart.channelCounts["16"]})`
-                          : ""}
+                        채널:{" "}
+                        {["16", "11", "12", "13", "14", "15", "18"]
+                          .map(
+                            (ch) =>
+                              `Ch${ch}(${activeChart.channelCounts[ch] ?? 0})`,
+                          )
+                          .join(" / ")}
                       </span>
                     </div>
 

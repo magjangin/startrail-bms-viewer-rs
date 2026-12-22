@@ -4,6 +4,7 @@ mod lyrebird;
 mod media_exporter;
 mod mikazuki_parser;
 mod models;
+mod startrail_lane;
 mod unity_bundle;
 
 use std::collections::HashMap;
@@ -275,7 +276,7 @@ mod tests {
 #TPO::VAL:0
 #LNE::UID:u1/LID:LANE_LL
 #LNE::UID:u2/LID:LANE_LT
-#LNE::UID:u3/LID:GATE_CENTER
+#LNE::UID:u3/LID:LANE_GATE
 #LNE::UID:u4/LID:GateMarker
 #LNE::UID:u5/LID:LANE_RT
 #LNE::UID:u6/LID:LANE_R
@@ -294,9 +295,9 @@ mod tests {
         assert_eq!(chart.initial_bpm, 175.0);
         assert_eq!(chart.bpm_events.len(), 2);
         assert_eq!(chart.lane_names.len(), 7);
-        assert_eq!(chart.tap_count(), 2); // u1, u7 (u4 GateMarker는 Gate로 분류 후 BMS에서 제외)
-        assert_eq!(chart.hold_count(), 1); // u2
-        assert_eq!(chart.gate_count(), 2); // u3, u4(GateMarker)
+        assert_eq!(chart.tap_count(), 2); // u1, u7
+        assert_eq!(chart.hold_count(), 2); // u2, u3(가운데 건반)
+        assert_eq!(chart.gate_count(), 1); // u4(GateMarker, 게이트 열림)
 
         let bms = bms_exporter::to_bms(&chart, Some("STARTRAIL Test"));
         assert!(bms.text.contains("#TITLE STARTRAIL Test [SXGTBIN_st_001_Quasar]"));
@@ -306,16 +307,12 @@ mod tests {
         assert!(bms.text.contains("#BMSEDITER_PROFILE startrail"));
         assert!(bms.text.contains("#WAV04 gate_start.wav"));
         assert!(bms.text.contains("#WAV05 gate_end.wav"));
-        assert!(bms.text.contains("#00011:01"));
-        assert!(bms.text.contains("#00012:"));
-        assert!(bms.text.contains("02"));
-        assert!(bms.text.contains("03"));
-        assert!(bms.text.contains("#00013:"));
-        assert!(bms.text.contains("04"));
-        assert!(bms.text.contains("05"));
+        assert!(bms.text.contains("#00016:01")); // LL
+        assert!(bms.text.contains("#00014:")); // LT 홀드
+        assert!(bms.text.contains("#00018:04")); // 게이트 열림
         assert!(bms.text.contains("#00108:01"));
-        assert!(bms.text.contains("#00118:01"));
-        // GateMarker should be excluded from BMS channel counts
+        assert!(bms.text.contains("#00113:01")); // RR
+        // 채널별 개수는 건반 노트만 센다 (게이트 열림은 gate_count)
         assert_eq!(bms.channel_counts.values().sum::<usize>(), 4);
     }
 
@@ -327,7 +324,6 @@ mod tests {
                 end_time_sec: 0.0,
                 measure_beat: 0.0,
                 end_measure_beat: 0.0,
-                lane_index: 0,
                 lane_name: "Lane1".into(),
                 kind: NoteKind::Tap,
             },
@@ -336,7 +332,6 @@ mod tests {
                 end_time_sec: 1.5,
                 measure_beat: 0.25,
                 end_measure_beat: 0.75,
-                lane_index: 3,
                 lane_name: "Lane4".into(),
                 kind: NoteKind::Hold,
             },

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::models::{BpmEvent, NoteKind, ParsedChart, ParsedNote};
+use crate::startrail_lane::{role_of, LaneRole};
 
 /// Sixtar Gate: STARTRAIL 공용 Mikazuki (`#MKV::10000`) 차트 파서.
 pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
@@ -18,6 +19,7 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
     let mut bpm_events: Vec<BpmEvent> = Vec::new();
     let mut notes: Vec<ParsedNote> = Vec::new();
     let mut active_holds: HashMap<usize, (f64, f64, String, NoteKind)> = HashMap::new();
+    let mut decoration_end_sec: f64 = 0.0;
 
     for raw_line in text.split('\n') {
         let line = raw_line.trim_end_matches('\r').trim();
@@ -109,8 +111,13 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
             let lnk: i32 = extract_token(line, "LNK:").parse().unwrap_or(0);
             let lane_name = lanes[lane_idx].1.clone();
-            let is_gate = lane_name.to_ascii_uppercase().contains("GATE");
-            let kind = if is_gate {
+            let role = role_of(&lane_name);
+            if role == LaneRole::Decoration {
+                // 마디선·연출 마커는 노트가 아니다. 곡 길이를 잴 때만 쓴다.
+                decoration_end_sec = decoration_end_sec.max(abs_time);
+                continue;
+            }
+            let kind = if role == LaneRole::GateOpen {
                 NoteKind::Gate
             } else if lnk > 0 {
                 NoteKind::Hold
@@ -122,7 +129,7 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
                 if let Some((start_time, start_beat, start_lane, start_kind)) =
                     active_holds.insert(lane_idx, (abs_time, abs_beat, lane_name, kind))
                 {
-                    push_unclosed_hold(&mut notes, lane_idx, start_time, start_beat, start_lane, start_kind);
+                    push_unclosed_hold(&mut notes, start_time, start_beat, start_lane, start_kind);
                 }
             } else if lnk == 2 {
                 if let Some((start_time, start_beat, start_lane, start_kind)) =
@@ -138,7 +145,6 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
                         end_time_sec: start_time.max(abs_time),
                         measure_beat: start_beat,
                         end_measure_beat: start_beat.max(abs_beat),
-                        lane_index: lane_idx as i32,
                         lane_name: start_lane,
                         kind: resolved_kind,
                     });
@@ -148,7 +154,6 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
                         end_time_sec: abs_time,
                         measure_beat: abs_beat,
                         end_measure_beat: abs_beat,
-                        lane_index: lane_idx as i32,
                         lane_name,
                         kind,
                     });
@@ -159,7 +164,6 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
                     end_time_sec: abs_time,
                     measure_beat: abs_beat,
                     end_measure_beat: abs_beat,
-                    lane_index: lane_idx as i32,
                     lane_name,
                     kind,
                 });
@@ -168,15 +172,18 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
     }
 
     // 짝이 안 닫힌 홀드 시작 노트 방어 처리
-    for (lane_idx, (start_time, start_beat, start_lane, start_kind)) in active_holds {
-        push_unclosed_hold(&mut notes, lane_idx, start_time, start_beat, start_lane, start_kind);
+    for (start_time, start_beat, start_lane, start_kind) in active_holds.into_values() {
+        push_unclosed_hold(&mut notes, start_time, start_beat, start_lane, start_kind);
     }
 
     notes.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     let duration_sec = if notes.is_empty() {
         current_time_sec
     } else {
-        notes.iter().map(|n| n.end_time_sec).fold(0.0_f64, f64::max)
+        notes
+            .iter()
+            .map(|n| n.end_time_sec)
+            .fold(decoration_end_sec, f64::max)
     };
     let duration_sec = if duration_sec.is_finite() {
         duration_sec
@@ -212,7 +219,6 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
 
 fn push_unclosed_hold(
     notes: &mut Vec<ParsedNote>,
-    lane_idx: usize,
     start_time: f64,
     start_beat: f64,
     start_lane: String,
@@ -223,7 +229,6 @@ fn push_unclosed_hold(
         end_time_sec: start_time,
         measure_beat: start_beat,
         end_measure_beat: start_beat,
-        lane_index: lane_idx as i32,
         lane_name: start_lane,
         kind: if start_kind == NoteKind::Gate {
             NoteKind::Gate

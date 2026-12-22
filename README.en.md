@@ -18,8 +18,8 @@ It is a port of `startrail-bms-viewer` (built with C#/.NET 10 + Avalonia) to **T
 
 ## BMS Conversion Format
 - `#BMSEDITER_PROFILE startrail`
-- Channels: `11`, `12`, `13`, `14`, `15`, `18`
-- Notes: normal hold `02` / `03`, gate `04` / `05` (`GateMarker` is excluded)
+- Channels: `16` LL, `11` L, `12` R, `13` RR, `14` LT, `15` RT, `18` GATE (the lanes the sxtg2 mod reads)
+- Notes: tap `01`, hold `02` / `03`, gate open/close `04` / `05` (`GateMarker`; placed on a channel with no key note at that moment). Bar lines and effect markers are excluded
 - Notes are placed at 192 ticks per measure, then reduced by the greatest common divisor.
 
 ## BMS Output Rules

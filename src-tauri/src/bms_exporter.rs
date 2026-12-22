@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-use crate::models::{NoteKind, ParsedChart, ParsedNote};
+use crate::models::{NoteKind, ParsedChart};
+use crate::startrail_lane::{role_of, LaneRole, GATE_CHANNELS};
 
 pub struct BmsOutput {
     pub text: String,
@@ -38,38 +39,6 @@ fn sanitize_bms_header(s: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
-}
-
-/// STARTRAIL 규격 채널 매핑 (`11, 12, 13, 14, 15, 18`, `GateMarker` 제외)
-fn try_map_startrail_channel(note: &ParsedNote) -> Option<&'static str> {
-    let upper = note.lane_name.to_ascii_uppercase();
-    if upper.contains("GATEMARKER") {
-        return None;
-    }
-    if upper.contains("LL") {
-        return Some("11");
-    }
-    if upper.contains("LT") {
-        return Some("12");
-    }
-    if upper.contains("_L") {
-        return Some("12");
-    }
-    if upper.contains("GATE") {
-        return Some("13");
-    }
-    if upper.contains("RT") {
-        return Some("14");
-    }
-    if upper.contains("_RR") {
-        return Some("18");
-    }
-    if upper.contains("_R") {
-        return Some("15");
-    }
-    const FALLBACK: [&str; 7] = ["16", "11", "12", "13", "14", "15", "18"];
-    let idx = note.lane_index.clamp(0, (FALLBACK.len() - 1) as i32) as usize;
-    Some(FALLBACK[idx])
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +208,19 @@ impl EventGrid {
                 code: code.to_string(),
                 kind,
             });
+    }
+
+    /// 이 박자의 기본 칸(192분할)이 비어 있는지 본다.
+    fn is_vacant(&self, beat: f64, channel: &str) -> bool {
+        let (measure, pos, _) = Self::locate(beat);
+        let base = BASE_TICKS as usize;
+        self.lines
+            .get(&(measure, channel.to_string()))
+            .is_none_or(|events| {
+                events
+                    .iter()
+                    .all(|e| tick_at(e.pos, base) != tick_at(pos, base))
+            })
     }
 
     /// 모든 라인을 `#mmmcc:` 형식으로 출력하고, 빈 칸을 찾지 못해 합쳐진(버려진) 이벤트 수를 돌려준다.
@@ -452,40 +434,63 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
         }
     }
 
+    let mut gates = Vec::new();
+    let mut unknown_lane_notes = 0usize;
     for note in &chart.notes {
         if !note.measure_beat.is_finite() {
             continue;
         }
-        let Some(channel) = try_map_startrail_channel(note) else {
+        if note.kind == NoteKind::Gate {
+            gates.push(note); // 건반 노트를 모두 놓은 뒤 빈 채널에 배치
+            continue;
+        }
+        let LaneRole::Key(channel) = role_of(&note.lane_name) else {
+            unknown_lane_notes += 1;
             continue;
         };
         *channel_counts.entry(channel.to_string()).or_insert(0) += 1;
 
         if note.is_hold() && note.end_measure_beat.is_finite() {
-            let (start_code, end_code) = if note.kind == NoteKind::Gate {
-                ("04", "05")
-            } else {
-                ("02", "03")
-            };
             grid.place(
                 note.measure_beat + lead,
                 channel,
-                start_code,
+                "02",
                 SlotKind::HoldStart,
             );
             grid.place(
                 note.end_measure_beat + lead,
                 channel,
-                end_code,
+                "03",
                 SlotKind::HoldEnd,
             );
         } else {
-            let tap_code = if note.kind == NoteKind::Gate {
-                "04"
-            } else {
-                "01"
-            };
-            grid.place(note.measure_beat + lead, channel, tap_code, SlotKind::Tap);
+            grid.place(note.measure_beat + lead, channel, "01", SlotKind::Tap);
+        }
+    }
+
+    // 게이트 열림/닫힘: 모드는 채널을 가리지 않으므로, 건반 노트와 겹치지 않는 채널을 골라 양쪽 다 제자리에 둔다
+    // (앞 게이트가 닫히는 순간 다음 게이트가 열리면 같은 채널에 두어 닫힘 → 열림 순서를 지킨다)
+    let mut last_gate: Option<(f64, &str)> = None;
+    for gate in gates {
+        let start = gate.measure_beat + lead;
+        let end = gate.end_measure_beat + lead;
+        let is_pair = gate.is_hold() && end.is_finite();
+        let chained = last_gate
+            .filter(|(end_beat, _)| (start - end_beat).abs() < 1.0 / BASE_TICKS as f64)
+            .map(|(_, ch)| ch);
+        let channel = chained
+            .or_else(|| {
+                GATE_CHANNELS.into_iter().find(|ch| {
+                    grid.is_vacant(start, ch) && (!is_pair || grid.is_vacant(end, ch))
+                })
+            })
+            .unwrap_or(GATE_CHANNELS[0]);
+        last_gate = is_pair.then_some((end, channel));
+        if is_pair {
+            grid.place(start, channel, "04", SlotKind::HoldStart);
+            grid.place(end, channel, "05", SlotKind::HoldEnd);
+        } else {
+            grid.place(start, channel, "04", SlotKind::Tap);
         }
     }
 
@@ -505,11 +510,18 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
         }
     }
 
+    let mut warnings = collect_warnings(merged, dropped_bpm, Some((off_sync, max_dev_ms)));
+    if unknown_lane_notes > 0 {
+        warnings.push(format!(
+            "알 수 없는 레인의 노트 {unknown_lane_notes}개를 출력하지 않았습니다."
+        ));
+    }
+
     BmsOutput {
         text: out,
         max_measure: grid.max_measure,
         channel_counts,
-        warnings: collect_warnings(merged, dropped_bpm, Some((off_sync, max_dev_ms))),
+        warnings,
     }
 }
 
@@ -517,6 +529,7 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
 mod tests {
     use super::*;
     use crate::mikazuki_parser;
+    use crate::models::ParsedNote;
 
     type ReadBackEvent = (String, f64, f64, String);
 
@@ -568,7 +581,7 @@ mod tests {
 #TPO::VAL:-80.5
 #LNE::UID:A/LID:LANE_LL
 #LNE::UID:B/LID:LANE_LT
-#LNE::UID:G/LID:LANE_GATE
+#LNE::UID:G/LID:GateMarker
 #ARB::BPM:170/LEN:[4,1]
 #NOT::PTR:A/VAL:[0,1]/LNK:0
 #NOT::PTR:B/VAL:[1,1]/LNK:1
@@ -594,7 +607,10 @@ mod tests {
         let (_, offset_ms, events) = read_back(&bms.text);
         assert_eq!(offset_ms, 80.5);
         for note in &chart.notes {
-            let ch = try_map_startrail_channel(note).unwrap();
+            let ch = match role_of(&note.lane_name) {
+                LaneRole::Key(ch) => ch,
+                _ => "18",
+            };
             let want = note.time_sec + offset_ms / 1000.0;
             assert!(
                 events
@@ -614,13 +630,13 @@ mod tests {
         let (_, _, events) = read_back(&bms.text);
         let lt: Vec<&str> = events
             .iter()
-            .filter(|(c, _, b, _)| c == "12" && *b < 1.0)
+            .filter(|(c, _, b, _)| c == "14" && *b < 1.0)
             .map(|e| e.3.as_str())
             .collect();
         assert_eq!(lt, ["02", "03", "02", "03"]);
         let gate: Vec<(f64, &str)> = events
             .iter()
-            .filter(|(c, ..)| c == "13")
+            .filter(|(c, ..)| c == "18")
             .map(|e| (e.2, e.3.as_str()))
             .collect();
         let codes: Vec<&str> = gate.iter().map(|g| g.1).collect();
@@ -628,9 +644,70 @@ mod tests {
         assert!((gate[1].0 - 0.5).abs() < 1e-9, "게이트 끝 마커는 제자리");
         let ll = events
             .iter()
-            .filter(|(c, _, b, _)| c == "11" && *b >= 1.0)
+            .filter(|(c, _, b, _)| c == "16" && *b >= 1.0)
             .count();
         assert_eq!(ll, 2, "동시 탭 두 개가 모두 남아야 함");
+    }
+
+    /// 실제 채보(414perspeed 등)의 레인 구성을 줄인 것
+    #[test]
+    fn bar_lines_are_not_notes_and_gate_open_is_apart_from_gate_key() {
+        let chart = mikazuki_parser::parse(
+            "st",
+            "12",
+            "\
+#MKV::10000
+#TPO::VAL:0
+#LNE::UID:L0/LID:GateMarker/TAG:Gate Open
+#LNE::UID:L3/LID:Lane_L/TAG:Lane L
+#LNE::UID:L4/LID:Lane_LT/TAG:Lane LT
+#LNE::UID:L5/LID:Lane_Gate/TAG:Lane Gate
+#LNE::UID:L10/LID:Lane_BAR_LINE/TAG:Bar Line
+#LNE::UID:L11/LID:Lane_EFFECT/TAG:Lane Effect
+#ARB::BPM:120/LEN:[192,48]
+#NOT::PTR:L10/VAL:[0,1]/LNK:0
+#NOT::PTR:L11/VAL:[0,1]/LNK:0
+#NOT::PTR:L3/VAL:[0,1]/LNK:0
+#NOT::PTR:L4/VAL:[0,1]/LNK:0
+#NOT::PTR:L0/VAL:[0,1]/LNK:1
+#NOT::PTR:L5/VAL:[0,1]/LNK:0
+#NOT::PTR:L5/VAL:[1,1]/LNK:1
+#NOT::PTR:L5/VAL:[2,1]/LNK:2
+#NOT::PTR:L0/VAL:[3,1]/LNK:2
+#ARB::BPM:120/LEN:[192,48]
+#NOT::PTR:L10/VAL:[0,1]/LNK:0
+",
+        );
+        assert_eq!(chart.notes.len(), 5);
+        assert_eq!(chart.gate_count(), 1);
+        assert!((chart.duration_sec - 2.0).abs() < 1e-9, "마지막 마디선까지가 곡 길이");
+
+        let bms = to_bms(&chart, None);
+        assert!(bms.warnings.is_empty(), "{:?}", bms.warnings);
+        let (_, _, events) = read_back(&bms.text);
+        let codes = |ch: &str| -> Vec<&str> {
+            events
+                .iter()
+                .filter(|e| e.0 == ch)
+                .map(|e| e.3.as_str())
+                .collect()
+        };
+        assert_eq!(codes("11"), ["01"]);
+        assert_eq!(codes("14"), ["01"]);
+        assert_eq!(codes("18"), ["01", "02", "03"]);
+        assert_eq!(codes("16"), ["04", "05"], "18은 같은 순간 건반 노트가 있어 빈 채널로");
+    }
+
+    #[test]
+    fn unknown_lane_is_reported_instead_of_guessed() {
+        let chart = mikazuki_parser::parse(
+            "st",
+            "12",
+            "#LNE::UID:a/LID:Lane_LL_NEW\n#ARB::BPM:120/LEN:[192,48]\n#NOT::PTR:a/VAL:[0,1]/LNK:0\n",
+        );
+        let bms = to_bms(&chart, None);
+        assert!(bms.warnings.iter().any(|w| w.contains("알 수 없는 레인의 노트 1개")));
+        assert!(!bms.text.contains("#00016:"));
     }
 
     #[test]
@@ -667,7 +744,6 @@ mod tests {
                 end_time_sec: 0.0,
                 measure_beat: f64::INFINITY,
                 end_measure_beat: f64::INFINITY,
-                lane_index: 0,
                 lane_name: "LANE_LL".into(),
                 kind: NoteKind::Tap,
             }],
