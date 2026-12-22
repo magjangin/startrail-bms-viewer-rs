@@ -298,20 +298,23 @@ pub fn read_text_asset(bundle_path: &Path, asset_name: &str) -> Result<Option<St
     Ok(map.remove(&asset_name.to_ascii_lowercase()))
 }
 
-pub fn load_chart_from_raw(song: &SongEntry, slot: &ChartSlot, raw: String) -> ParsedChart {
-    let plain = if lyrebird::looks_encrypted(&raw) {
-        lyrebird::decrypt(&raw)
+fn decode_chart(raw: &str) -> String {
+    if lyrebird::looks_encrypted(raw) {
+        lyrebird::decrypt(raw)
     } else {
-        raw
-    };
-    mikazuki_parser::parse(&song.id, &slot.name, &plain)
+        raw.to_string()
+    }
 }
 
 #[cfg(test)]
 pub fn load_chart(song: &SongEntry, slot: &ChartSlot) -> Result<ParsedChart, String> {
     let raw = read_text_asset(Path::new(&slot.bundle_path), &slot.name)?
         .ok_or_else(|| format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name))?;
-    Ok(load_chart_from_raw(song, slot, raw))
+    Ok(mikazuki_parser::parse(
+        &song.id,
+        &slot.name,
+        &decode_chart(&raw),
+    ))
 }
 
 /// 한 곡의 모든 차트를 번들당 최대 1회만 열어 로드한다.
@@ -346,11 +349,28 @@ pub fn load_charts_for_song(
 
         match assets_res {
             Ok(assets) => {
-                for (idx, slot) in slots {
-                    let key = slot.name.to_ascii_lowercase();
-                    results[idx] = Some(match assets.get(&key) {
-                        Some(raw) => Ok(load_chart_from_raw(song, slot, raw.clone())),
-                        None => Err(format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name)),
+                let texts: Vec<(usize, &ChartSlot, Option<String>)> = slots
+                    .into_iter()
+                    .map(|(idx, slot)| {
+                        let raw = assets.get(&slot.name.to_ascii_lowercase());
+                        (idx, slot, raw.map(|r| decode_chart(r)))
+                    })
+                    .collect();
+                // BPM 구간이 깨진 채보는 같은 곡 다른 난이도의 구간을 빌린다
+                let healthy = texts
+                    .iter()
+                    .filter_map(|(_, _, text)| text.as_deref())
+                    .find(|text| !mikazuki_parser::has_broken_tempo(text));
+                for (idx, slot, text) in &texts {
+                    results[*idx] = Some(match (text, healthy) {
+                        (Some(text), Some(sibling)) if mikazuki_parser::has_broken_tempo(text) => {
+                            let fixed = mikazuki_parser::borrow_tempo(text, sibling);
+                            Ok(mikazuki_parser::parse(&song.id, &slot.name, &fixed))
+                        }
+                        (Some(text), _) => Ok(mikazuki_parser::parse(&song.id, &slot.name, text)),
+                        (None, _) => {
+                            Err(format!("STARTRAIL 차트 '{}'를 찾을 수 없습니다.", slot.name))
+                        }
                     });
                 }
             }
