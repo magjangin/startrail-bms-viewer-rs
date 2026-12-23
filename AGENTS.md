@@ -18,7 +18,7 @@
     - **안전 가드:** LZMA 5바이트 props·단일 블록 512 MiB 상한·사전 예약 상한, `format_ver >= 7` 정렬 절단 및 `checked_add`/`try_from` 오프셋 오버플로 가드, `info_at_end` 블록 경계(`data_end = info_pos`) 및 헤더 중첩(`info_pos < header_end`) 거부, `read_count_i32/u32`, `read_object_name` 음수 길이 거부, TypeTree 재귀 깊이(64) 및 크기 0 `Array` 루프 가드, 빈 `source_path`의 `.resS` 오매칭 방지.
   - `lyrebird.rs`: `Lyrebird.Encrypter` 역연산 (UTF-8 BOM 제거 → `\r`/`\n` 제거 → `BoxInvert(8)` → `Trim('F')` → `DecodeAscii('X')` → 문자열 역순).
   - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서. UTF-8 BOM 제거, `NaN`/`Infinity` 수치 가드, 중복 `LNK:1` 홀드 시작점의 탭/게이트 보존.
-  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`16` LL, `11` L, `12` R, `13` RR, `14` LT, `15` RT, `18` GATE 채널, 홀드 `02`/`03`, 게이트 개폐(`GateMarker`) `04`/`05`, 192틱 GCD 축약, 칸 충돌 시 384/768 세분화·1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`, `#TITLE` 개행·제어문자 제거로 헤더 인젝션 방지, 비유한/0 이하 BPM·beat 가드 및 마디 번호 음수 래핑 방지).
+  - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`16` LL, `11` L, `12` R, `13` RR, `14` LT, `15` RT, `18` GATE 채널, 홀드 `02`/`03`, 게이트 개폐(`GateMarker`) `04`/`05`, 768틱 GCD 축약, 칸 충돌 시 1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`, `#TITLE` 개행·제어문자 제거로 헤더 인젝션 방지, 비유한/0 이하 BPM·beat 가드 및 마디 번호 음수 래핑 방지).
   - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱(UTF-8 문자 경계 안전 접두 검사, 정확 일치 `<곡ID>_jacket` 덮어쓰기 방지, 번들/SerializedFile 파싱 오류 `stderr` 로깅) 및 번들당 1회 오픈으로 전 난이도를 로드하는 `load_charts_for_song`.
   - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, `try_reserve_exact` OOM 방지 할당, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, `lofty` 태그 오류 경고 수집), WAV 단독 추출 시 불필요한 커버/번들 오픈 생략, `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
   - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트. `Mutex` 포이즈닝 복구, `open_folder` 디렉터리 검사, `save_text_file` 빈 경로 가드, `export_songs` 빈 출력 경로·중복 ID 제거 가드, `load_song_detail` 단일 번들/`SerializedFile` 공유.
@@ -28,7 +28,7 @@
 
 ## 실측 검증 결과 (`cargo test --release -- --nocapture`)
 - **컴파일 경고:** 0개
-- **테스트:** 45 / 45 통과 (단위 테스트 + 실제 게임 폴더 실측 2개: `test_real_startrail_game_folder_scan_and_decode`, 자켓·제목)
+- **테스트:** 48 / 48 통과 (단위 테스트 + 실제 게임 폴더 실측 2개: `test_real_startrail_game_folder_scan_and_decode`, 자켓·제목)
   - `unity_bundle`: LZMA 왕복, 손상 크기/헤더 정렬 절단 거부, TypeTree 깊이·크기 0 배열·빈 리소스 경로 가드
   - `lyrebird`: 암호문/평문 판별, 왕복, UTF-8 BOM 및 선행 공백 처리
   - `mikazuki_parser`: BOM·비유한 수치·중복 `LNK:1` 보존
@@ -76,6 +76,14 @@ npx tauri build --no-bundle
 - `sense` `SXGTBIN_17_L`과 `alicein` `SXGTBIN_16`은 `LEN`이 0과 음수로 깨져 있어 게임 규칙대로 해도 음악과 맞지 않는다. 같은 곡 다른 난이도의 `#ARB`를 빌리면 노트가 100% 겹치므로 그렇게 읽는다(`mikazuki_parser::borrow_tempo`). **이 두 곡은 다시 뽑아야 한다.** 다른 채보는 곡 끝의 쓸모없는 BPM 줄만 사라지고 노트는 그대로다.
 - STARGAZER 채보 168개에는 이런 경우가 없어 STARGAZER 뷰어는 고치지 않았다.
 - .NET판 `startrail-bms-viewer`와 전 채보 출력이 같아야 한다(2,247개 중 2,245개 동일, 나머지 둘은 칸 반올림 2ms 이내).
+
+## 노트를 놓는 격자 (2026-12-23)
+
+- 노트와 BPM 변경은 한 마디 **768분할**에 반올림해 놓고, 줄 길이는 최대공약수로 줄인다(`src-tauri/src/bms_exporter.rs`의 `fine_tick`). 닷넷판 `BmsEventGrid.BasePos`와 같은 규칙이며, 두 판을 함께 고친다.
+- 예전에는 192분할에 먼저 반올림하고 칸이 겹칠 때만 768분할을 썼다. 그래서 5·7연음처럼 격자 밖에 놓인 노트가 최대 1/384마디(BPM 120에서 5.2ms) 어긋났다. **192분할로 되돌리지 말 것.**
+- 전체 2,247개 채보를 sxtg2 파서로 다시 읽은 비교: 못 찾은 노트 4 → 0개(최대 0.96ms). 거의 모든 채보가 원래 192분할에 맞아 다시 뽑지 않아도 된다.
+- 두 판 비교(2026-12-23): 2,247개 채보 중 2,245개가 두 판에서 완전히 같고, 둘은 이웃 칸 하나 차이다.
+- 테스트: `grid_*` 포함 `cargo test --lib` 48개 통과.
 
 ## 곡 목록과 자켓 (2026-12-23)
 
