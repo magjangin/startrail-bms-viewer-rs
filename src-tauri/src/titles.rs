@@ -126,7 +126,7 @@ fn add_tracks(csv: &str, titles: &mut Titles) {
 /// 열: `곡ID_icon_0`, 한국어, 일본어, 영어 이름
 fn add_item_names(csv: &str, titles: &mut Titles) {
     for row in parse_csv(csv) {
-        let Some(id) = row[0].strip_suffix("_icon_0") else {
+        let Some(id) = row.first().and_then(|s| s.strip_suffix("_icon_0")) else {
             continue;
         };
         if let Some(title) = row.get(1).and_then(|name| some_text(strip_icon(name))) {

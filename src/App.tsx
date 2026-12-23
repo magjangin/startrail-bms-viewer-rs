@@ -201,7 +201,8 @@ export default function App() {
     return indexData.songs.find((s) => s.id === selectedId) ?? null;
   }, [indexData, selectedId]);
 
-  const activeChart = detail?.charts[selectedChartIdx] ?? null;
+  const activeDetail = detail && detail.id === selectedId ? detail : null;
+  const activeChart = activeDetail?.charts[selectedChartIdx] ?? null;
 
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) => {
@@ -309,6 +310,16 @@ export default function App() {
         : [];
     if (ids.length === 0) {
       setStatusNote("추출할 곡을 선택하거나 체크하세요.");
+      return;
+    }
+    if (!outputDir.trim()) {
+      setActiveTab("extract");
+      setStatusNote("저장 폴더 경로를 입력하세요.");
+      return;
+    }
+    if (formats.length === 0 && !includeCover && !includeBms && !includeInfo) {
+      setActiveTab("extract");
+      setStatusNote("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
     setExporting(true);
@@ -444,7 +455,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list">
+          <div className="song-list" role="listbox" aria-label="곡 목록">
             {filteredSongs.map((s) => (
               <SongRow
                 key={s.id}
@@ -612,7 +623,13 @@ export default function App() {
                     번들에서 SXGTBIN 차트 복호화 및 Mikazuki 파싱 중...
                   </div>
                 )}
-                {!loadingDetail && detail && detail.charts.length === 0 && (
+                {!loadingDetail && activeDetail && activeDetail.chartErrors.length > 0 && (
+                  <div className="notice-box notice-error">
+                    {activeDetail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {activeDetail.chartErrors.map((err) => `\n· ${err}`).join("")}
+                  </div>
+                )}
+                {!loadingDetail && activeDetail && activeDetail.charts.length === 0 && (
                   <div style={{ color: "#8b9bb4", padding: 20 }}>
                     표시할 복호화 원문이 없습니다.
                   </div>
