@@ -13,6 +13,15 @@ pub fn looks_encrypted(text: &str) -> bool {
 }
 
 pub fn decrypt(raw: &str) -> String {
+    decode(raw, 0x7F)
+}
+
+/// 곡 표처럼 한글·일본어가 섞인 글. 숫자가 UTF-16 글자 번호다.
+pub fn decrypt_unicode(raw: &str) -> String {
+    decode(raw, 0xFFFF)
+}
+
+fn decode(raw: &str, max_code: u16) -> String {
     let raw = raw.trim_start_matches('\u{FEFF}');
     if raw.is_empty() {
         return String::new();
@@ -25,8 +34,9 @@ pub fn decrypt(raw: &str) -> String {
 
     let boxed = box_invert(&no_nl, BOX_SIZE);
     let trimmed = boxed.trim_matches('F');
-    let ascii = decode_ascii(trimmed);
-    ascii.chars().rev().collect()
+    let mut codes = decode_codes(trimmed, max_code);
+    codes.reverse();
+    String::from_utf16_lossy(&codes)
 }
 
 fn box_invert(chars: &[char], k: usize) -> String {
@@ -45,19 +55,11 @@ fn box_invert(chars: &[char], k: usize) -> String {
     out
 }
 
-fn decode_ascii(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() / 3);
-    for token in s.split('X') {
-        if token.is_empty() {
-            continue;
-        }
-        if let Ok(code) = token.parse::<u32>() {
-            if code > 0 && code < 128 {
-                out.push(code as u8 as char);
-            }
-        }
-    }
-    out
+fn decode_codes(s: &str, max_code: u16) -> Vec<u16> {
+    s.split('X')
+        .filter_map(|token| token.parse().ok())
+        .filter(|code| (1..=max_code).contains(code))
+        .collect()
 }
 
 #[cfg(test)]
@@ -75,5 +77,16 @@ mod tests {
         assert_eq!(decrypt(&format!("\u{FEFF}{enc}")), "AB");
         assert_eq!(decrypt("\u{FEFF}\r\nFFX56\r\nX66"), "AB");
         assert_eq!(decrypt("\u{FEFF}"), "");
+    }
+
+    #[test]
+    fn unicode_tables_keep_korean_and_surrogate_pairs() {
+        // "가A🎵"의 UTF-16 번호를 거꾸로 적고 8자씩 뒤집는다.
+        let codes: Vec<u16> = "가A🎵".encode_utf16().collect();
+        let plain: String = codes.iter().rev().map(|c| format!("{c}X")).collect();
+        let padded = format!("{plain}{}", "F".repeat(plain.len().next_multiple_of(8) - plain.len()));
+        let encrypted = box_invert(&padded.chars().collect::<Vec<_>>(), BOX_SIZE);
+        assert_eq!(decrypt_unicode(&encrypted), "가A🎵");
+        assert_eq!(decrypt(&encrypted), "A");
     }
 }

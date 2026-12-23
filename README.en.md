@@ -8,6 +8,7 @@ A viewer for **Sixtar Gate: STARTRAIL** that extracts BMS, cover art (16:9) and 
 It is a port of `startrail-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with song title, artist and levels; search by title, artist or ID
 - Finds `SXGTBIN_*` charts and `<songId>_jacket` cover art (16:9) in `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`. The `adventure_*`, `localization*` and `common*` bundles are skipped.
 - Decrypts the encrypted charts by reversing `Lyrebird.Encrypter`, restoring the original `Mikazuki (#MKV::10000)` text.
 - Extracts FSB5 audio from `StreamingAssets\<songId>.bank` (FMOD) and converts it with FFmpeg.

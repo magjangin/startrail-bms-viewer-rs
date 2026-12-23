@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
+use crate::jackets::ListRow;
 use crate::lyrebird;
 use crate::mikazuki_parser;
 use crate::models::{ChartSlot, ParsedChart, SongEntry};
+use crate::titles;
 use crate::unity_bundle::{
     AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE2D, CLASS_TEXT_ASSET,
 };
@@ -175,6 +177,7 @@ fn inspect_startrail_bundle(
         audio_bank_path,
         has_cover,
         has_audio,
+        row: ListRow::default(),
     })
 }
 
@@ -237,7 +240,10 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
     let mut songs: Vec<SongEntry> = targets
         .into_par_iter()
         .filter_map(|(song_id, path)| inspect_startrail_bundle(song_id, path, &sa_dir))
+        // 배너·아이콘처럼 이름 모양만 곡 번들과 같은 화면 자료는 채보도 음원도 없다.
+        .filter(|song| !song.charts.is_empty() || song.has_audio)
         .collect();
+    titles::apply(&mut songs, &game_root.join("Sixtar Gate STARTRAIL_Data"), scan_dir);
 
     songs.sort_by(|a, b| {
         a.title

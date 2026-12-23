@@ -6,6 +6,7 @@
 C#/.NET 10 + Avalonia로 만든 `startrail-bms-viewer`를 **Tauri v2 + Rust + React**로 옮긴 버전입니다.
 
 ## 주요 기능
+- 곡 목록: 게임 화면처럼 맨 왼쪽에 자켓이 보이고 곡 제목·아티스트·난이도로 보여 주며, 제목·아티스트·ID로 검색됩니다.
 - `StreamingAssets\aa\StandaloneWindows64\*_assets_all_*.bundle`에서 `SXGTBIN_*` 차트와 `<곡ID>_jacket` 커버(16:9)를 찾습니다. `adventure_*`, `localization*`, `common*` 번들은 건너뜁니다.
 - 암호화된 차트를 `Lyrebird.Encrypter`의 역순으로 풀어 `Mikazuki (#MKV::10000)` 원문으로 되돌립니다.
 - `StreamingAssets\<곡ID>.bank`(FMOD)에서 FSB5 음원을 꺼내 FFmpeg로 변환합니다.

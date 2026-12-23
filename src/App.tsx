@@ -10,6 +10,7 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
+import { byTitle, fullTitle, SongRow } from "./SongRow";
 import type {
   ExtractBatchResult,
   ExtractOptions,
@@ -86,6 +87,7 @@ export default function App() {
           path: (overridePath ?? gamePath) || null,
         });
         if (isCancelled?.() || reqId !== indexReqIdRef.current) return;
+        res.songs.sort(byTitle);
         setIndexData(res);
         setCheckedIds(new Set());
         setDetail(null);
@@ -184,6 +186,8 @@ export default function App() {
       const blob = [
         s.id,
         s.title,
+        s.row.title,
+        s.row.artist ?? "",
         ...s.charts.map((c) => `${c.name} ${c.difficultyLabel}`),
       ]
         .join(" ")
@@ -400,7 +404,7 @@ export default function App() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="곡 ID, SXGTBIN 차트명 검색..."
+                placeholder="제목, 작곡가, 곡 ID, 차트명 검색..."
               />
             </div>
 
@@ -442,35 +446,15 @@ export default function App() {
 
           <div className="song-list">
             {filteredSongs.map((s) => (
-              <div
+              <SongRow
                 key={s.id}
-                className={`song-row ${selectedId === s.id ? "selected" : ""}`}
-                onClick={() => setSelectedId(s.id)}
-              >
-                <input
-                  type="checkbox"
-                  checked={checkedIds.has(s.id)}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={() => toggleCheck(s.id)}
-                />
-                <div style={{ minWidth: 0 }}>
-                  <div className="song-title">{s.title}</div>
-                  <div className="song-meta">
-                    {s.charts.length > 0
-                      ? s.charts.map((c) => c.difficultyLabel).join(" / ")
-                      : "차트 없음"}
-                  </div>
-                </div>
-                <div className="badge-group">
-                  <span className="badge badge-sky">{s.charts.length}차트</span>
-                  {s.hasCover && (
-                    <span className="badge badge-violet">16:9</span>
-                  )}
-                  {s.hasAudio && (
-                    <span className="badge badge-green">BANK</span>
-                  )}
-                </div>
-              </div>
+                id={s.id}
+                row={s.row}
+                selected={selectedId === s.id}
+                checked={checkedIds.has(s.id)}
+                onSelect={() => setSelectedId(s.id)}
+                onCheck={() => toggleCheck(s.id)}
+              />
             ))}
           </div>
         </section>
@@ -487,7 +471,7 @@ export default function App() {
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 16, fontWeight: 700 }}>
-                  {selectedSong.title}
+                  {fullTitle(selectedSong.row)}
                 </div>
                 <div style={{ color: "#8b9bb4", marginTop: 4, fontSize: 12 }}>
                   차트 {selectedSong.charts.length}개 · 커버(16:9){" "}

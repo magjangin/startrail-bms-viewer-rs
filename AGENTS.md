@@ -28,7 +28,7 @@
 
 ## 실측 검증 결과 (`cargo test --release -- --nocapture`)
 - **컴파일 경고:** 0개
-- **테스트:** 17 / 17 통과 (단위 테스트 16개 + 실제 게임 폴더 실측 1개: `test_real_startrail_game_folder_scan_and_decode`)
+- **테스트:** 45 / 45 통과 (단위 테스트 + 실제 게임 폴더 실측 2개: `test_real_startrail_game_folder_scan_and_decode`, 자켓·제목)
   - `unity_bundle`: LZMA 왕복, 손상 크기/헤더 정렬 절단 거부, TypeTree 깊이·크기 0 배열·빈 리소스 경로 가드
   - `lyrebird`: 암호문/평문 판별, 왕복, UTF-8 BOM 및 선행 공백 처리
   - `mikazuki_parser`: BOM·비유한 수치·중복 `LNK:1` 보존
@@ -36,7 +36,7 @@
   - `bundle_scanner`: 멀티바이트 UTF-8 난이도 라벨
   - `media_exporter`: 예약 장치명/금지 문자 파일명 정제, FSB5 무복사/`drain`, 텍스처 가드, 포맷 정규화
 - **실제 게임 폴더 실측 (`H:\steam\steamapps\common\Sixtar Gate STARTRAIL`):**
-  - 번들 277개 스캔 → **총 277곡, 차트 2,247개**, 커버 275곡, 음원(`.bank`) 262곡 — 기존 **7,752 ms**, 2026-12-20 재측정 콜드 **60,185 ms** / 워밍 **841 ms**
+  - 번들 277개 스캔 → **총 265곡(채보가 있는 번들만), 차트 2,247개**, 커버 264곡, 음원(`.bank`) 262곡 — 기존 **7,752 ms**, 2026-12-20 재측정 콜드 **60,185 ms** / 워밍 **841 ms**
   - 샘플 `'3yearcat' / 'SXGTBIN_02'`: BPM 175, 노트 126 (탭 112, 홀드 5, 게이트 9), BMS **1,604 바이트**, 커버 PNG 2,909,661 바이트, 오디오 FSB5 7,540,416 바이트 — 기존 **161 ms**, 2026-12-20 워밍 **178 ms** (콜드 **1,567 ms**)
 
 ## 빌드 및 패키징 명령
@@ -55,7 +55,7 @@ cargo clippy --all-targets
 Set-Location "H:\source\repos\startrail-bms-viewer-rs"
 npx tauri build --no-bundle
 ```
-- **패키징 결과물:** `H:\source\repos\startrail-bms-viewer-rs\src-tauri\target\release\startrail-bms-viewer-rs.exe` (**11.40 MB** / `11,949,568 bytes`)
+- **패키징 결과물:** `H:\source\repos\startrail-bms-viewer-rs\src-tauri\target\release\startrail-bms-viewer-rs.exe` (**11.79 MB** / `12,364,800 bytes`)
 
 ## 레인 배정의 근거 (2026-12-22)
 
@@ -76,3 +76,18 @@ npx tauri build --no-bundle
 - `sense` `SXGTBIN_17_L`과 `alicein` `SXGTBIN_16`은 `LEN`이 0과 음수로 깨져 있어 게임 규칙대로 해도 음악과 맞지 않는다. 같은 곡 다른 난이도의 `#ARB`를 빌리면 노트가 100% 겹치므로 그렇게 읽는다(`mikazuki_parser::borrow_tempo`). **이 두 곡은 다시 뽑아야 한다.** 다른 채보는 곡 끝의 쓸모없는 BPM 줄만 사라지고 노트는 그대로다.
 - STARGAZER 채보 168개에는 이런 경우가 없어 STARGAZER 뷰어는 고치지 않았다.
 - .NET판 `startrail-bms-viewer`와 전 채보 출력이 같아야 한다(2,247개 중 2,245개 동일, 나머지 둘은 칸 반올림 2ms 이내).
+
+## 곡 목록과 자켓 (2026-12-23)
+
+- 왼쪽 목록은 리듬게임 곡 목록처럼 **맨 왼쪽에 자켓**이 온다. 자켓을 빼거나 글자만 있는 목록으로 되돌리지 말 것(사용자 요청). 닷넷판 `startrail-bms-viewer`도 같은 모양이다.
+- 자켓 출처: `thumbnail_assets_all_*.bundle`의 `THUMB_<곡ID>`(256×256). 상세 화면의 16:9 커버와 다른 그림이다. 265곡 중 `waccamedley`만 썸네일이 없다.
+- 제목 출처: `resources.assets`의 `SXGT_TextAsset - Data_Track`(정식 곡 표)과 `sharedassets0.assets`의 `LocalizeText - Item_Tracks`(곡 아이콘 이름). 둘 다 Lyrebird로 잠겨 있다. 두 곳에 모두 없는 약 40곡은 곡 ID로 보여 준다. 정식 표에 없는 83곡의 작곡가는 게임 폴더에 없다(잠긴 글 자료를 모두 풀어 확인, 2026-12-23). 난이도는 채보 이름(`SXGTBIN_03` → 3)에서 얻는다(`titles.rs`의 `chart_levels`). 정식 표가 있는 182곡 중 179곡에서 표와 같았고, `starlight`·`mystic`처럼 번호가 없는 채보는 뺀다.
+- 채보가 없는 번들 12개(공용 그림·썸네일 묶음 등)는 곡이 아니므로 목록에서 뺐다(277줄 → 265곡).
+- 화면에 보이는 제목·아티스트는 목록과 상세 제목에만 쓴다. BMS의 `#TITLE`과 추출 폴더 이름은 전과 같다.
+- `src-tauri/src/jackets/`, `src/SongRow.tsx`, `src/song-row.css`는 `-rs` 뷰어 8곳이 함께 쓰는 같은 파일이다. **한 곳만 고치지 말 것.** 게임마다 다른 것은 자켓 위치(`JacketRef`)와 제목(`ListRow`)을 정하는 부분뿐이다.
+- 읽는 방식: 줄은 가상 목록이 아니라 `<img loading="lazy">`로 그린다. 보이는 줄의 그림을 `http://jacket.localhost/<곡 ID>`로 요청하면 `jackets::serve`가 작업자 2개로 읽는다. 방금 보인 것이 먼저고, 한 파일은 한 작업자만 연다. 번들은 풀지 않고 필요한 조각만 읽는다.
+- 줄인 그림(짧은 변 112px PNG)은 `%LOCALAPPDATA%\hwa-bms-viewer-rs\jackets\startrail`에 남아 다음 실행 때 바로 나온다. 게임 파일의 크기나 수정 시각이 바뀌면 새로 읽고, 4000장을 넘으면 오래된 것부터 지운다. 폴더를 통째로 지워도 된다.
+- 화면 배치: `.workspace`의 오른쪽 칸은 `minmax(0, 1fr)`이다. `1fr`로 두면 긴 BMS 줄이 칸을 창보다 넓게 밀어내 추출·복사·저장 버튼이 잘린다(DEFLATE에서 실제로 잘려 있었다).
+- 자켓을 읽지 못하면 ♪ 칸으로 두고 목록·변환·추출은 그대로 돌아간다.
+- 확인: 단위 시험 45개. 실제 게임 자료로 모든 곡의 제목·아티스트·자켓을 읽어 닷넷판과 대조했고, 앱을 띄워 목록·선택·체크·중간으로 바로 내리기를 확인했다.
+  - 모든 곡 표로 뽑기: `$env:JACKET_ROWS="C:\경로\rows.tsv"; cargo test --release --lib -- --nocapture`
