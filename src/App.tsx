@@ -474,8 +474,8 @@ export default function App() {
           {selectedSong && (
             <div className="detail-header">
               <div className="cover-box">
-                {detail?.coverDataUrl ? (
-                  <img src={detail.coverDataUrl} alt={selectedSong.title} />
+                {activeDetail?.coverDataUrl ? (
+                  <img src={activeDetail.coverDataUrl} alt={selectedSong.title} />
                 ) : (
                   <span>NO COVER</span>
                 )}
@@ -492,7 +492,7 @@ export default function App() {
                 <div style={{ color: "#8b9bb4", marginTop: 3, fontSize: 11 }}>
                   프로필: <code>#BMSEDITER_PROFILE startrail</code> · Lyrebird
                   복호화 + Mikazuki 파서
-                  {detail ? ` · 로드 ${detail.loadMs} ms` : ""}
+                  {activeDetail ? ` · 로드 ${activeDetail.loadMs} ms` : ""}
                 </div>
               </div>
             </div>
@@ -504,7 +504,7 @@ export default function App() {
                 className={`tab-btn ${activeTab === "bms" ? "active" : ""}`}
                 onClick={() => setActiveTab("bms")}
               >
-                변환된 BMS ({detail?.charts.length ?? 0})
+                변환된 BMS ({activeDetail?.charts.length ?? 0})
               </button>
               <button
                 className={`tab-btn ${activeTab === "raw" ? "active" : ""}`}
@@ -545,22 +545,22 @@ export default function App() {
                     번들에서 SXGTBIN 차트 복호화 및 Mikazuki 파싱 중...
                   </div>
                 )}
-                {!loadingDetail && detail && detail.chartErrors.length > 0 && (
+                {!loadingDetail && activeDetail && activeDetail.chartErrors.length > 0 && (
                   <div className="notice-box notice-error">
-                    {detail.chartErrors.length}개 차트를 읽지 못했습니다:
-                    {detail.chartErrors.map((err) => `\n· ${err}`).join("")}
+                    {activeDetail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {activeDetail.chartErrors.map((err) => `\n· ${err}`).join("")}
                   </div>
                 )}
-                {!loadingDetail && detail && detail.charts.length === 0 && (
+                {!loadingDetail && activeDetail && activeDetail.charts.length === 0 && (
                   <div style={{ color: "#8b9bb4", padding: 20 }}>
                     표시할 채보 데이터가 없습니다.
                   </div>
                 )}
-                {!loadingDetail && activeChart && (
+                {!loadingDetail && activeChart && activeDetail && (
                   <>
                     <div className="diff-bar">
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {detail!.charts.map((c, idx) => (
+                        {activeDetail.charts.map((c, idx) => (
                           <button
                             key={`${c.name}-${idx}`}
                             className={`pill ${
