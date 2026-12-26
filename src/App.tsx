@@ -27,7 +27,7 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["cover", "커버 있음"],
 ];
 
-const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveFileName(name: string): string {
   let s = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
