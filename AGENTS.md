@@ -57,6 +57,8 @@ npx tauri build --no-bundle
 ```
 - **패키징 결과물:** `H:\source\repos\startrail-bms-viewer-rs\src-tauri\target\release\startrail-bms-viewer-rs.exe` (**11.79 MB** / `12,364,800 bytes`)
 
+> **쓰는 실행 파일은 `publish\startrail-bms-viewer-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
+
 ## 레인 배정의 근거 (2026-12-22)
 
 - 게임 `RhythmGame.LaneIndex`는 `LL=0, L=1, R=2, RR=3, LT=4, RT=5, GATE=6, OPEN=9`, sxtg2 `BmsParser.LaneMapping`은 `16→0, 11→1, 12→2, 13→3, 14→4, 15→5, 18→6`이다. 그래서 `16=LL, 11=L, 12=R, 13=RR, 14=LT, 15=RT, 18=GATE`. 같은 표가 STARTRAIL 모드 레포 `docs/02-systems/BMS_CONVERSION.md`에 기계어로 확인되어 있다.
