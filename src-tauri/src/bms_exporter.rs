@@ -122,7 +122,7 @@ fn bpm_key(bpm: f64) -> Option<i64> {
         return None;
     }
     let scaled = (bpm * 1_000_000.0).round();
-    if !scaled.is_finite() || scaled > (i64::MAX as f64) / 2.0 {
+    if !scaled.is_finite() || scaled <= 0.0 || scaled > (i64::MAX as f64) / 2.0 {
         return None;
     }
     Some(scaled as i64)
@@ -753,6 +753,7 @@ mod tests {
         assert!(!out.text.contains("inf"));
         // 비유한 BPM 이벤트가 255개 초과 경고로 잘못 집계되지 않아야 함
         assert!(!out.warnings.iter().any(|w| w.contains("255")));
+        assert_eq!(bpm_key(1e-10), None);
         assert_eq!(EventGrid::locate(1e18).0, i32::MAX);
     }
 

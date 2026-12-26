@@ -174,7 +174,7 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
         }
     }
     if !cell.is_empty() || !row.is_empty() {
-        row.push(cell);
+        row.push(cell.trim_end_matches('\r').to_string());
         rows.push(row);
     }
     rows
@@ -207,11 +207,12 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        add_item_names("old_icon_0,다른 이름 아이콘 A\nNew_icon_0,새 곡 아이콘 B,,\nPlain_icon_0,새 곡 2 아이콘\nNew_icon_1,x\n", &mut titles);
+        add_item_names("old_icon_0,다른 이름 아이콘 A\nNew_icon_0,새 곡 아이콘 B,,\nPlain_icon_0,새 곡 2 아이콘\nNew_icon_1,x\r\nLast_icon_0,마지막 곡 아이콘\r", &mut titles);
         assert_eq!(titles["old"].title, "정식 제목");
         assert_eq!(titles["new"].title, "새 곡");
         assert_eq!(titles["plain"].title, "새 곡 2");
-        assert_eq!(titles.len(), 3);
+        assert_eq!(titles["last"].title, "마지막 곡");
+        assert_eq!(titles.len(), 4);
         assert_eq!(strip_icon("PLAN B"), "PLAN B");
     }
 

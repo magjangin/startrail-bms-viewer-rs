@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use lofty::config::WriteOptions;
@@ -22,13 +22,41 @@ use crate::unity_bundle::{AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct TempFileGuard(PathBuf);
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(ref p) = self.0 {
+            let _ = fs::remove_file(p);
+        }
     }
 }
+
+/// 같은 디렉터리 임시 파일에 먼저 기록한 뒤 교체해 반쪽 파일 손상을 막는다.
+pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = TempFileGuard::new(sibling_temp_path(target, "tmp"));
+    fs::write(temp.path(), bytes)?;
+    fs::rename(temp.path(), target)?;
+    temp.disarm();
+    Ok(())
+}
+
+/// FFmpeg 변환 1건당 최대 대기 시간 (손상된 .bank 입력으로 워커 스레드가 영구 정지하지 않도록)
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn sibling_temp_path(target: &Path, ext: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -215,7 +243,10 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             if data.len() < need {
                 return None;
             }
-            Some(data[..need].to_vec())
+            let mut out = Vec::new();
+            out.try_reserve_exact(need).ok()?;
+            out.extend_from_slice(&data[..need]);
+            Some(out)
         }
         // ARGB32
         5 => {
@@ -338,6 +369,51 @@ pub fn extract_audio_fsb_from_bank(bank_path: &Path) -> Option<Vec<u8>> {
     extract_audio_fsb_from_bytes(bank_bytes)
 }
 
+fn wait_child_with_timeout(
+    mut child: std::process::Child,
+    label: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err_pipe.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{label} 시간 초과 ({}초 초과)",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{label} 상태 확인 실패: {e}"));
+            }
+        }
+    };
+
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        return Err(format!("{label} 실패: {}", stderr.trim()));
+    }
+    Ok(stderr)
+}
+
 fn convert_fsb_with_ffmpeg(
     ffmpeg: &Path,
     fsb_path: &Path,
@@ -352,7 +428,10 @@ fn convert_fsb_with_ffmpeg(
     }
     cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(fsb_path)
-        .arg("-vn");
+        .arg("-vn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
 
     match format {
         "mp3" => {
@@ -370,13 +449,8 @@ fn convert_fsb_with_ffmpeg(
     }
     cmd.arg(output_path);
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("FFmpeg 실행 실패: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("FFmpeg 변환 실패 ({format}): {}", stderr.trim()));
-    }
+    let child = cmd.spawn().map_err(|e| format!("FFmpeg 실행 실패: {e}"))?;
+    wait_child_with_timeout(child, &format!("FFmpeg 변환 ({format})"), FFMPEG_TIMEOUT)?;
     Ok(())
 }
 
@@ -497,8 +571,8 @@ fn write_audio_formats(
     if formats.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let temp_fsb = TempFileGuard(unique_temp_path("fsb"));
-    fs::write(&temp_fsb.0, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
+    let temp_fsb = TempFileGuard::new(unique_temp_path("fsb"));
+    fs::write(temp_fsb.path(), fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
     let mut tag_warnings = Vec::new();
@@ -507,14 +581,16 @@ fn write_audio_formats(
         os.push(".");
         os.push(f);
         let out_path = PathBuf::from(os);
-        let temp_out = TempFileGuard(sibling_temp_path(&out_path, f));
-        convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb.0, &temp_out.0, f)?;
+        let mut temp_out = TempFileGuard::new(sibling_temp_path(&out_path, f));
+        convert_fsb_with_ffmpeg(ffmpeg, temp_fsb.path(), temp_out.path(), f)?;
         if let Some(song) = tag_song {
-            if let Err(e) = embed_audio_tags(&temp_out.0, song, cover_png) {
+            if let Err(e) = embed_audio_tags(temp_out.path(), song, cover_png) {
                 tag_warnings.push(format!("오디오 태그 임베딩 실패 ({f}): {e}"));
             }
         }
-        fs::rename(&temp_out.0, &out_path).map_err(|e| format!("오디오 파일 교체 실패 ({f}): {e}"))?;
+        fs::rename(temp_out.path(), &out_path)
+            .map_err(|e| format!("오디오 파일 교체 실패 ({f}): {e}"))?;
+        temp_out.disarm();
         written.push(out_path.to_string_lossy().to_string());
     }
     Ok((written, tag_warnings))
@@ -599,7 +675,7 @@ fn export_single_song(
         if options.include_cover {
             if let Some(ref png_bytes) = cover_png {
                 let p = dir.join(&cover_name);
-                match fs::write(&p, png_bytes) {
+                match write_file_atomic(&p, png_bytes) {
                     Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
                     Err(e) => warnings.push(format!("커버 저장 실패 ({cover_name}): {e}")),
                 }
@@ -666,7 +742,7 @@ fn export_single_song(
                             dup += 1;
                         }
                         let p = dir.join(&candidate);
-                        match fs::write(&p, bms_out.text.as_bytes()) {
+                        match write_file_atomic(&p, bms_out.text.as_bytes()) {
                             Ok(()) => {
                                 exported_files.push(p.to_string_lossy().to_string());
                                 bms_count += 1;
@@ -706,7 +782,7 @@ fn export_single_song(
         match serde_json::to_string_pretty(&info_obj) {
             Ok(json) => {
                 let p = dir.join(&info_name);
-                match fs::write(&p, json.as_bytes()) {
+                match write_file_atomic(&p, json.as_bytes()) {
                     Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
                     Err(e) => warnings.push(format!("info.json 저장 실패 ({info_name}): {e}")),
                 }
@@ -835,5 +911,51 @@ mod tests {
             normalize_audio_formats(&["OGG".into(), "ogg".into(), "bogus".into(), " flac ".into()]),
             vec!["ogg", "flac"]
         );
+        assert_eq!(
+            decode_unity_texture(&[1, 2, 3, 4], 1, 1, 4),
+            Some(vec![1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "startrail_atomic_test_{}_{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.bms");
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wait_child_with_timeout_kills_hanging_process() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let child = Command::new("powershell")
+                .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"])
+                .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let started = Instant::now();
+            let res = wait_child_with_timeout(child, "테스트 프로세스", Duration::from_millis(200));
+            assert!(res.is_err());
+            assert!(res.unwrap_err().contains("시간 초과"), "타임아웃 메시지 확인");
+            assert!(started.elapsed() < Duration::from_secs(4));
+        }
     }
 }
