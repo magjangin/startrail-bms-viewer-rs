@@ -236,7 +236,7 @@ export default function App() {
         directory: true,
         multiple: false,
       });
-      if (typeof picked === "string" && picked) {
+      if (typeof picked === "string" && picked.trim()) {
         setGamePath(picked);
         await runIndex(picked);
       }
@@ -252,7 +252,7 @@ export default function App() {
         directory: true,
         multiple: false,
       });
-      if (typeof picked === "string" && picked) {
+      if (typeof picked === "string" && picked.trim()) {
         setOutputDir(picked);
       }
     } catch (e) {

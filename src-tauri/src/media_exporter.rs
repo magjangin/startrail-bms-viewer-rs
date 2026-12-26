@@ -22,6 +22,21 @@ use crate::unity_bundle::{AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn sibling_temp_path(target: &Path, ext: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut os = OsString::from(target.as_os_str());
+    os.push(format!(".{}.{}.tmp.{}", std::process::id(), seq, ext));
+    PathBuf::from(os)
+}
+
 fn unique_temp_path(ext: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let ts = SystemTime::now()
@@ -108,7 +123,7 @@ pub fn extract_cover_png_from_sf(
     if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
         return None;
     }
-    let fmt = tex.get("m_TextureFormat").and_then(AssetValue::as_i64)? as i32;
+    let fmt = i32::try_from(tex.get("m_TextureFormat").and_then(AssetValue::as_i64)?).ok()?;
 
     let img_bytes: &[u8] = tex
         .get("image data")
@@ -482,30 +497,26 @@ fn write_audio_formats(
     if formats.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let temp_fsb = unique_temp_path("fsb");
-    fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
+    let temp_fsb = TempFileGuard(unique_temp_path("fsb"));
+    fs::write(&temp_fsb.0, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
     let mut tag_warnings = Vec::new();
-    let res: Result<(), String> = (|| {
-        for f in formats {
-            let mut os = OsString::from(out_base.as_os_str());
-            os.push(".");
-            os.push(f);
-            let out_path = PathBuf::from(os);
-            convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, f)?;
-            if let Some(song) = tag_song {
-                if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
-                    tag_warnings.push(format!("오디오 태그 임베딩 실패 ({f}): {e}"));
-                }
+    for f in formats {
+        let mut os = OsString::from(out_base.as_os_str());
+        os.push(".");
+        os.push(f);
+        let out_path = PathBuf::from(os);
+        let temp_out = TempFileGuard(sibling_temp_path(&out_path, f));
+        convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb.0, &temp_out.0, f)?;
+        if let Some(song) = tag_song {
+            if let Err(e) = embed_audio_tags(&temp_out.0, song, cover_png) {
+                tag_warnings.push(format!("오디오 태그 임베딩 실패 ({f}): {e}"));
             }
-            written.push(out_path.to_string_lossy().to_string());
         }
-        Ok(())
-    })();
-
-    let _ = fs::remove_file(&temp_fsb);
-    res?;
+        fs::rename(&temp_out.0, &out_path).map_err(|e| format!("오디오 파일 교체 실패 ({f}): {e}"))?;
+        written.push(out_path.to_string_lossy().to_string());
+    }
     Ok((written, tag_warnings))
 }
 
