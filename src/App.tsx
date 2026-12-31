@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Copy,
@@ -9,6 +10,7 @@ import {
   Save,
   Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import { byTitle, fullTitle, SongRow } from "./SongRow";
 import type {
@@ -26,6 +28,13 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["audio", "음원(.bank) 있음"],
   ["cover", "커버 있음"],
 ];
+
+interface ExportProgress {
+  completed: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+}
 
 const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
@@ -62,6 +71,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<"bms" | "raw" | "extract">("bms");
   const [selectedChartIdx, setSelectedChartIdx] = useState(0);
   const indexReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const exportingRef = useRef(false);
+  const songListRef = useRef<HTMLDivElement | null>(null);
+  const filteredSongsRef = useRef<IndexResponse["songs"]>([]);
+  const selectedIdRef = useRef<string | null>(null);
 
   // 추출 설정
   const [outputDir, setOutputDir] = useState("H:\\STARTRAIL_Export_RS");
@@ -72,6 +86,7 @@ export default function App() {
   const [embedTags, setEmbedTags] = useState(true);
   const [flatLayout, setFlatLayout] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [savingBms, setSavingBms] = useState(false);
   const [lastExport, setLastExport] = useState<ExtractBatchResult | null>(null);
 
@@ -137,6 +152,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const reqId = ++detailReqIdRef.current;
     if (!selectedId) {
       setDetail(null);
       setLoadingDetail(false);
@@ -151,7 +167,7 @@ export default function App() {
         const res = await invoke<SongDetailResponse>("load_song_detail", {
           id: selectedId,
         });
-        if (!cancelled) {
+        if (!cancelled && reqId === detailReqIdRef.current) {
           setDetail(res);
           setSelectedChartIdx(0);
           if (res.chartErrors.length > 0) {
@@ -161,19 +177,68 @@ export default function App() {
           }
         }
       } catch (e) {
-        if (!cancelled) setStatusNote(`곡 로드 실패: ${String(e)}`);
+        if (!cancelled && reqId === detailReqIdRef.current) setStatusNote(`곡 로드 실패: ${String(e)}`);
       } finally {
-        if (!cancelled) setLoadingDetail(false);
+        if (!cancelled && reqId === detailReqIdRef.current) setLoadingDetail(false);
       }
     })();
     return () => {
       cancelled = true;
+      detailReqIdRef.current += 1;
     };
   }, [selectedId, detailReloadTick]);
 
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<ExportProgress>("export-progress", (event) => {
+      if (!exportingRef.current) return;
+      const p = event.payload;
+      setExportProgress(p);
+      setStatusNote(
+        `병렬 추출 중... ${p.completed}/${p.total} (성공 ${p.succeeded} / 실패 ${p.failed})`
+      );
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // 진행률 이벤트 구독 실패 시에도 추출 자체는 정상 동작한다.
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const searchBlobs = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!indexData) return map;
+    for (const s of indexData.songs) {
+      map.set(
+        s.id,
+        [
+          s.id,
+          s.title,
+          s.row.title,
+          s.row.artist ?? "",
+          ...s.charts.map((c) => `${c.name} ${c.difficultyLabel}`),
+        ]
+          .join(" ")
+          .normalize("NFC")
+          .toLowerCase()
+      );
+    }
+    return map;
+  }, [indexData]);
+
+  const deferredQuery = useDeferredValue(query);
+
   const filteredSongs = useMemo(() => {
     if (!indexData) return [];
-    const tokens = query
+    const tokens = deferredQuery
+      .normalize("NFC")
       .trim()
       .toLowerCase()
       .split(/\s+/)
@@ -183,18 +248,13 @@ export default function App() {
       if (filterMode === "audio" && !s.hasAudio) return false;
       if (filterMode === "cover" && !s.hasCover) return false;
       if (tokens.length === 0) return true;
-      const blob = [
-        s.id,
-        s.title,
-        s.row.title,
-        s.row.artist ?? "",
-        ...s.charts.map((c) => `${c.name} ${c.difficultyLabel}`),
-      ]
-        .join(" ")
-        .toLowerCase();
+      const blob = searchBlobs.get(s.id) ?? "";
       return tokens.every((t) => blob.includes(t));
     });
-  }, [indexData, filterMode, query]);
+  }, [indexData, searchBlobs, filterMode, deferredQuery]);
+
+  filteredSongsRef.current = filteredSongs;
+  selectedIdRef.current = selectedId;
 
   const selectedSong = useMemo(() => {
     if (!indexData || !selectedId) return null;
@@ -203,15 +263,62 @@ export default function App() {
 
   const activeDetail = detail && detail.id === selectedId ? detail : null;
   const activeChart = activeDetail?.charts[selectedChartIdx] ?? null;
+  const deferredBmsText = useDeferredValue(activeChart?.bmsText ?? "");
+  const deferredRawText = useDeferredValue(activeChart?.rawPreviewText ?? "");
 
-  const toggleCheck = (id: string) => {
+  const handleSelectSong = useCallback((id: string) => {
+    setSelectedId(id);
+  }, []);
+
+  const toggleCheck = useCallback((id: string) => {
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const list = filteredSongsRef.current;
+      if (list.length === 0) return;
+      e.preventDefault();
+      const curIdx = list.findIndex((s) => s.id === selectedIdRef.current);
+      let nextIdx: number;
+      if (curIdx === -1) {
+        nextIdx = e.key === "ArrowDown" ? 0 : list.length - 1;
+      } else {
+        nextIdx =
+          e.key === "ArrowDown"
+            ? Math.min(list.length - 1, curIdx + 1)
+            : Math.max(0, curIdx - 1);
+      }
+      const nextId = list[nextIdx].id;
+      setSelectedId(nextId);
+      const nextEl = songListRef.current?.querySelector<HTMLElement>(
+        `[data-song-id="${CSS.escape(nextId)}"]`
+      );
+      nextEl?.scrollIntoView({ block: "nearest" });
+      if (target?.classList.contains("song-row")) {
+        nextEl?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const checkAllVisible = () => {
     setCheckedIds((prev) => {
@@ -301,7 +408,7 @@ export default function App() {
   };
 
   const handleExtract = async () => {
-    if (exporting) return;
+    if (exporting || loadingIndex) return;
     const ids =
       checkedIds.size > 0
         ? Array.from(checkedIds)
@@ -322,7 +429,9 @@ export default function App() {
       setStatusNote("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
+    exportingRef.current = true;
     setExporting(true);
+    setExportProgress({ completed: 0, total: ids.length, succeeded: 0, failed: 0 });
     setActiveTab("extract");
     setStatusNote(`${ids.length}곡 병렬 추출 중...`);
     try {
@@ -346,7 +455,9 @@ export default function App() {
     } catch (e) {
       setStatusNote(`추출 실패: ${String(e)}`);
     } finally {
+      exportingRef.current = false;
       setExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -400,10 +511,14 @@ export default function App() {
         <button
           className="btn btn-primary"
           onClick={() => void handleExtract()}
-          disabled={exporting || (!selectedId && checkedIds.size === 0)}
+          disabled={exporting || loadingIndex || (!selectedId && checkedIds.size === 0)}
         >
           <Download size={14} />
-          {exporting ? "추출 중..." : extractLabel}
+          {exporting
+            ? exportProgress
+              ? `추출 중 (${exportProgress.completed}/${exportProgress.total})`
+              : "추출 중..."
+            : extractLabel}
         </button>
       </header>
 
@@ -415,8 +530,25 @@ export default function App() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && query) {
+                    e.preventDefault();
+                    setQuery("");
+                  }
+                }}
                 placeholder="제목, 작곡가, 곡 ID, 차트명 검색..."
               />
+              {query && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  onClick={() => setQuery("")}
+                  aria-label="검색어 지우기"
+                  title="검색어 지우기 (Esc)"
+                >
+                  <X size={13} />
+                </button>
+              )}
             </div>
 
             <div className="filter-pills">
@@ -455,7 +587,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list" role="listbox" aria-label="곡 목록">
+          <div className="song-list" role="listbox" aria-label="곡 목록" ref={songListRef}>
             {filteredSongs.map((s) => (
               <SongRow
                 key={s.id}
@@ -463,8 +595,8 @@ export default function App() {
                 row={s.row}
                 selected={selectedId === s.id}
                 checked={checkedIds.has(s.id)}
-                onSelect={() => setSelectedId(s.id)}
-                onCheck={() => toggleCheck(s.id)}
+                onSelectId={handleSelectSong}
+                onCheckId={toggleCheck}
               />
             ))}
           </div>
@@ -610,7 +742,7 @@ export default function App() {
                       </div>
                     )}
 
-                    <pre className="bms-viewer">{activeChart.bmsText}</pre>
+                    <pre className="bms-viewer">{deferredBmsText}</pre>
                   </>
                 )}
               </>
@@ -635,7 +767,7 @@ export default function App() {
                   </div>
                 )}
                 {!loadingDetail && activeChart && (
-                  <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+                  <pre className="bms-viewer">{deferredRawText}</pre>
                 )}
               </>
             )}

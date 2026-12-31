@@ -113,3 +113,8 @@ npx tauri build --no-bundle
 - **FFmpeg 타임아웃(`wait_child_with_timeout`, `FFMPEG_TIMEOUT = 120s`):** 손상된 `.bank`/FSB5 입력에서 워커 스레드가 영구 정지하지 않도록 `stdin`/`stdout`을 `null`로 닫고 `stderr`만 최대 64 KiB 별도 스레드로 수집하며, 시간 초과 시 프로세스를 종료(`kill` + `wait`)하고 오류를 보고한다.
 - **추가 경계 가드:** `media_exporter::decode_unity_texture`의 `RGBA32` 분기 `try_reserve_exact` OOM 방어, `bms_exporter::bpm_key`의 `scaled <= 0.0` 거부(극소 양수 BPM의 `#BPMxx 0` 방지), `titles::parse_csv`의 EOF 끝 `\r` 제거.
 - **검증:** `npm run build` 통과, `cargo test --lib` **51/51** 통과(실제 게임 폴더 테스트 포함), `cargo clippy --all-targets` 통과(비공유 파일 경고 0건; 공유 파일 `src-tauri/src/jackets/pixels.rs` 기존 경고 4건은 단독 수정 금지 원칙에 따라 유지).
+
+## UI/UX · 비동기 IPC · 일괄 추출 최적화 (2026-12-31)
+
+- **프론트엔드(`src/App.tsx`, `src/styles.css`):** `SongRow`에 `useCallback` 안정 핸들러(`onSelectId`/`onCheckId`) 전달, `searchBlobs` 메모이제이션 및 `.normalize("NFC").toLowerCase()` 적용, 검색어·BMS/원문 `<pre>`에 `useDeferredValue` 적용, 검색창 `Escape`/지우기 버튼(`X`) 추가, 곡 목록 `ArrowUp`/`ArrowDown` 키보드 탐색(`data-song-id` `scrollIntoView`), 상세 로드 `detailReqIdRef` 세대 가드 및 스캔 중 추출 중복 실행 방지(`loadingIndex`), `export-progress` 진행률 표시.
+- **백엔드(`src-tauri/src/lib.rs`, `media_exporter.rs`):** `get_default_paths`, `save_text_file`, `open_folder`에 `#[tauri::command(async)]` 적용, `export_batch_with_progress`에 `rayon` 워커 상한(최대 4) 및 `export-progress` 쓰로틀링(80ms 간격 + 마지막 완료 즉시 전송) 추가. 모든 콘솔 외부 프로세스 `CREATE_NO_WINDOW`(`0x08000000`) 확인 완료.

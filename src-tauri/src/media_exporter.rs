@@ -5,6 +5,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -57,6 +58,17 @@ pub fn write_file_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// FFmpeg 변환 1건당 최대 대기 시간 (손상된 .bank 입력으로 워커 스레드가 영구 정지하지 않도록)
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_EXPORT_WORKERS: usize = 4;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    pub completed: usize,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+}
 
 fn sibling_temp_path(target: &Path, ext: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -821,11 +833,15 @@ fn export_single_song(
     }
 }
 
-pub fn export_batch(
+pub fn export_batch_with_progress<F>(
     songs: &[SongEntry],
     out_root: &Path,
     options: &ExtractOptions,
-) -> ExtractBatchResult {
+    on_progress: F,
+) -> ExtractBatchResult
+where
+    F: Fn(ExportProgress) + Sync,
+{
     let started = Instant::now();
     let ffmpeg = find_ffmpeg();
     let valid_formats = normalize_audio_formats(&options.formats);
@@ -844,20 +860,67 @@ pub fn export_batch(
         flat_names[i] = Some(cand);
     }
 
-    let results: Vec<SongExportResult> = songs
-        .par_iter()
-        .enumerate()
-        .map(|(i, s)| {
-            export_single_song(
-                s,
-                out_root,
-                options,
-                &valid_formats,
-                ffmpeg.as_deref(),
-                flat_names[i].clone(),
-            )
-        })
-        .collect();
+    let total = songs.len();
+    let progress_state = Mutex::new((0usize, 0usize, 0usize, Option::<Instant>::None));
+    let record_progress = |is_ok: bool| {
+        let snapshot = {
+            let mut st = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 += 1;
+            if is_ok {
+                st.1 += 1;
+            } else {
+                st.2 += 1;
+            }
+            let now = Instant::now();
+            let due = st.0 >= total
+                || match st.3 {
+                    None => true,
+                    Some(prev) => now.duration_since(prev) >= PROGRESS_INTERVAL,
+                };
+            if due {
+                st.3 = Some(now);
+                Some(ExportProgress {
+                    completed: st.0,
+                    total,
+                    succeeded: st.1,
+                    failed: st.2,
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(p) = snapshot {
+            on_progress(p);
+        }
+    };
+
+    let run_all = || -> Vec<SongExportResult> {
+        songs
+            .par_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let res = export_single_song(
+                    s,
+                    out_root,
+                    options,
+                    &valid_formats,
+                    ffmpeg.as_deref(),
+                    flat_names[i].clone(),
+                );
+                record_progress(res.error.is_none());
+                res
+            })
+            .collect()
+    };
+
+    let worker_count = total.clamp(1, MAX_EXPORT_WORKERS);
+    let results: Vec<SongExportResult> = match rayon::ThreadPoolBuilder::new()
+        .num_threads(worker_count)
+        .build()
+    {
+        Ok(pool) => pool.install(run_all),
+        Err(_) => run_all(),
+    };
 
     let succeeded = results.iter().filter(|r| r.error.is_none()).count();
     let failed = results.len() - succeeded;
@@ -869,6 +932,16 @@ pub fn export_batch(
         duration_ms: started.elapsed().as_millis(),
         results,
     }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn export_batch(
+    songs: &[SongEntry],
+    out_root: &Path,
+    options: &ExtractOptions,
+) -> ExtractBatchResult {
+    export_batch_with_progress(songs, out_root, options, |_| {})
 }
 
 #[cfg(test)]

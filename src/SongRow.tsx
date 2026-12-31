@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import "./song-row.css";
@@ -19,7 +19,7 @@ export const byTitle = (a: { row: ListRow }, b: { row: ListRow }) =>
   a.row.title.localeCompare(b.row.title, "ko");
 
 /** 자켓 한 칸. 화면에 보일 때 읽고, 그림이 없으면 음표를 보여 준다. */
-function Jacket({ id }: { id: string | null }) {
+const Jacket = memo(function Jacket({ id }: { id: string | null }) {
   const [state, setState] = useState<"loading" | "ready" | "none">("loading");
   return (
     <span className={`jacket ${state}`} aria-hidden="true">
@@ -37,35 +37,56 @@ function Jacket({ id }: { id: string | null }) {
       )}
     </span>
   );
-}
+});
 
 interface SongRowProps {
   id: string;
   row: ListRow;
   selected: boolean;
   checked: boolean;
-  onSelect: () => void;
-  onCheck: () => void;
+  onSelect?: () => void;
+  onCheck?: () => void;
+  onSelectId?: (id: string) => void;
+  onCheckId?: (id: string) => void;
   /** 정보 줄 앞에 붙일 표시(앨범, DLC 등) */
   badge?: ReactNode;
 }
 
 /** 리듬게임 곡 목록처럼 맨 왼쪽에 자켓이 오는 줄. BMS 뷰어 `-rs`판 8곳이 같은 파일을 쓴다. */
-export function SongRow({ id, row, selected, checked, onSelect, onCheck, badge }: SongRowProps) {
+export const SongRow = memo(function SongRow({
+  id,
+  row,
+  selected,
+  checked,
+  onSelect,
+  onCheck,
+  onSelectId,
+  onCheckId,
+  badge,
+}: SongRowProps) {
   const tip = [row.title, row.artist, row.info].filter(Boolean).join("\n");
+  const handleSelect = () => {
+    if (onSelectId) onSelectId(id);
+    else onSelect?.();
+  };
+  const handleCheck = () => {
+    if (onCheckId) onCheckId(id);
+    else onCheck?.();
+  };
   return (
     <div
       className={`song-row ${selected ? "selected" : ""}`}
+      data-song-id={id}
       role="option"
       aria-selected={selected}
       tabIndex={0}
       title={tip}
-      onClick={onSelect}
+      onClick={handleSelect}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onSelect();
+          handleSelect();
         }
       }}
     >
@@ -86,8 +107,8 @@ export function SongRow({ id, row, selected, checked, onSelect, onCheck, badge }
         aria-label={`${row.title} 추출 선택`}
         title="여러 곡을 한꺼번에 추출할 때 체크합니다."
         onClick={(e) => e.stopPropagation()}
-        onChange={onCheck}
+        onChange={handleCheck}
       />
     </div>
   );
-}
+});

@@ -18,6 +18,7 @@
   /* 보이지 않는 줄은 그리지도, 자켓을 읽지도 않는다. */
   content-visibility: auto;
   contain-intrinsic-size: auto 68px;
+  contain: layout style paint;
 }
 
 .song-row:hover {
