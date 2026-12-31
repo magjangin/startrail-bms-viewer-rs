@@ -390,6 +390,7 @@ fn wait_child_with_timeout(
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = err_pipe.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut err_pipe, &mut std::io::sink());
             String::from_utf8_lossy(&buf).into_owned()
         })
     });
@@ -402,6 +403,7 @@ fn wait_child_with_timeout(
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stderr_handle.map(|h| h.join());
                     return Err(format!(
                         "{label} 시간 초과 ({}초 초과)",
                         timeout.as_secs()
@@ -412,6 +414,7 @@ fn wait_child_with_timeout(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stderr_handle.map(|h| h.join());
                 return Err(format!("{label} 상태 확인 실패: {e}"));
             }
         }
