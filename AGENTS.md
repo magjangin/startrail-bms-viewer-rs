@@ -20,7 +20,7 @@
   - `mikazuki_parser.rs`: `#MKV::10000` 포맷(`#TPO::VAL`, `#LNE`, `#ARB` BPM/LEN, `#NOT` VAL/LNK 1·2 홀드 매칭, GATE 노트 판별) 파서. UTF-8 BOM 제거, `NaN`/`Infinity` 수치 가드, 중복 `LNK:1` 홀드 시작점의 탭/게이트 보존.
   - `bms_exporter.rs`: `#BMSEDITER_PROFILE startrail` 규격 `.bms` 역변환기 (`16` LL, `11` L, `12` R, `13` RR, `14` LT, `15` RT, `18` GATE 채널, 홀드 `02`/`03`, 게이트 개폐(`GateMarker`) `04`/`05`, 768틱 GCD 축약, 칸 충돌 시 1/768 이웃 칸 배치로 끝 마커 보존, `#TPO` 기반 `#BMSEDITER_OFFSET`, `#TITLE` 개행·제어문자 제거로 헤더 인젝션 방지, 비유한/0 이하/극소(`bpm_key <= 0`) BPM·beat 가드 및 마디 번호 음수 래핑 방지).
   - `bundle_scanner.rs`: `rayon` 병렬 번들 인덱싱(UTF-8 문자 경계 안전 접두 검사, 정확 일치 `<곡ID>_jacket` 덮어쓰기 방지, 번들/SerializedFile 파싱 오류 `stderr` 로깅) 및 번들당 1회 오픈으로 전 난이도를 로드하는 `load_charts_for_song`.
-  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, `RGBA32` 포함 `try_reserve_exact` OOM 방지 할당, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, `FFMPEG_TIMEOUT` 120초 제한·`stderr` 스레드 수집·초과 시 강제 종료 및 회수, `lofty` 태그 오류 경고 수집), 동일 디렉터리 임시 파일 원자적 교체(`write_file_atomic`: 음원·커버·BMS·`info.json`), WAV 단독 추출 시 불필요한 커버/번들 오픈 생략, `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
+  - `media_exporter.rs`: `texture2ddecoder` + `png` 상하 반전 PNG 디코딩(16,384 px 차원 상한, 블록 압축 최소 크기 검사, `RGBA32` 포함 `try_reserve_exact` OOM 방지 할당, 버퍼 무복사 슬라이스 디코딩, `extract_cover_png_from_sf`로 커버+차트 번들 공유), `.bank` FSB5 추출(`fsb_idx == 0` 무복사·오프셋 시 `drain`), FFmpeg 변환(중복·비허용 포맷 정규화, `OsString` 경로 결합, 120초 제한(`ffmpeg_runner.rs`)·`stderr` 스레드 수집·초과 시 강제 종료 및 회수, `lofty` 태그 오류 경고 수집), 동일 디렉터리 임시 파일 원자적 교체(`write_file_atomic`: 음원·커버·BMS·`info.json`), WAV 단독 추출 시 불필요한 커버/번들 오픈 생략, `flat_layout` 병렬 디렉터리 삭제 경합 방지, `info.json` 단독 추출 지원, 파일 쓰기 오류 경고 수집.
   - `lib.rs`: Tauri v2 IPC 커맨드 (`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`) 및 단위·실측 테스트. `Mutex` 포이즈닝 복구, `open_folder` 디렉터리 검사, `save_text_file` 빈 경로 가드 및 `write_file_atomic` 원자적 저장, `export_songs` 빈 출력 경로·중복 ID 제거 가드, `load_song_detail` 단일 번들/`SerializedFile` 공유.
 - **React 프론트엔드 (`src/`):**
   - `App.tsx`, `types.ts`, `styles.css`: 다크 모드 2-패널 UI (게임 폴더 선택/스캔·Enter 실행, 검색·필터, 체크박스 일괄 추출, 16:9 자켓 프리뷰, 난이도별 BMS 뷰어·복사·저장, 복호화 `#MKV` 원문 탭, 추출 설정 및 결과 로그). `useRef` 스캔 요청 번호·`StrictMode` 취소 가드로 레이스 방지, 곡 전환 시 이전 `detail` 즉시 초기화, 파일 다이얼로그 오류 처리, `.bms` 단건 저장 시 Windows 예약 장치명·금지 문자·끝 공백/마침표 정제(`sanitizeSaveFileName`), 난이도 탭 인덱스 복합 키.
@@ -96,6 +96,8 @@ npx tauri build --no-bundle
 - 채보가 없는 번들 12개(공용 그림·썸네일 묶음 등)는 곡이 아니므로 목록에서 뺐다(277줄 → 265곡).
 - 화면에 보이는 제목·아티스트는 목록과 상세 제목에만 쓴다. BMS의 `#TITLE`과 추출 폴더 이름은 전과 같다.
 - `src-tauri/src/jackets/`, `src/SongRow.tsx`, `src/song-row.css`는 `-rs` 뷰어 8곳이 함께 쓰는 같은 파일이다. **한 곳만 고치지 말 것.** 게임마다 다른 것은 자켓 위치(`JacketRef`)와 제목(`ListRow`)을 정하는 부분뿐이다.
+- `src-tauri/src/texture_png.rs`(Unity 텍스처 → PNG)도 `-rs` 뷰어 일곱 곳(UNBEATABLE 제외)이 같은 파일을 쓴다. 텍스처 형식을 더하거나 고치면 일곱 곳에 함께 넣는다.
+- `src-tauri/src/ffmpeg_runner.rs`(FFmpeg 찾기·변환·시간 제한)는 deflate·grc·muse-dash·stargazer·startrail·unbeatable 여섯 곳이 같은 파일을 쓴다. 시간을 넘겨 FFmpeg를 끈 뒤 stderr 스레드를 `join`하지 않는다. 껍데기 exe가 띄운 자식이 파이프를 쥐고 있으면 `join`이 끝나지 않아 시간 제한이 듣지 않는다(2026-12-31에 실제로 그랬다).
 - 읽는 방식: 줄은 가상 목록이 아니라 `<img loading="lazy">`로 그린다. 보이는 줄의 그림을 `http://jacket.localhost/<곡 ID>`로 요청하면 `jackets::serve`가 작업자 2개로 읽는다. 방금 보인 것이 먼저고, 한 파일은 한 작업자만 연다. 번들은 풀지 않고 필요한 조각만 읽는다.
 - 줄인 그림(짧은 변 112px PNG)은 `%LOCALAPPDATA%\hwa-bms-viewer-rs\jackets\startrail`에 남아 다음 실행 때 바로 나온다. 게임 파일의 크기나 수정 시각이 바뀌면 새로 읽고, 4000장을 넘으면 오래된 것부터 지운다. 폴더를 통째로 지워도 된다.
 - 화면 배치: `.workspace`의 오른쪽 칸은 `minmax(0, 1fr)`이다. `1fr`로 두면 긴 BMS 줄이 칸을 창보다 넓게 밀어내 추출·복사·저장 버튼이 잘린다(DEFLATE에서 실제로 잘려 있었다).
@@ -110,8 +112,8 @@ npx tauri build --no-bundle
 ## 감사·보강 기록 (2026-12-26)
 
 - **원자적 파일 저장(`media_exporter::write_file_atomic`):** 음원뿐 아니라 커버 PNG·BMS·`info.json`·단건 `.bms` 저장(`save_text_file`) 모두 동일 디렉터리 임시 파일 기록 후 교체(`fs::rename`)하고 성공 시 가드 해제, 실패 시 임시 파일을 정리한다.
-- **FFmpeg 타임아웃(`wait_child_with_timeout`, `FFMPEG_TIMEOUT = 120s`):** 손상된 `.bank`/FSB5 입력에서 워커 스레드가 영구 정지하지 않도록 `stdin`/`stdout`을 `null`로 닫고 `stderr`만 최대 64 KiB 별도 스레드로 수집하며, 시간 초과 시 프로세스를 종료(`kill` + `wait`)하고 오류를 보고한다.
-- **추가 경계 가드:** `media_exporter::decode_unity_texture`의 `RGBA32` 분기 `try_reserve_exact` OOM 방어, `bms_exporter::bpm_key`의 `scaled <= 0.0` 거부(극소 양수 BPM의 `#BPMxx 0` 방지), `titles::parse_csv`의 EOF 끝 `\r` 제거.
+- **FFmpeg 타임아웃(`ffmpeg_runner::convert`, `CONVERT_TIMEOUT = 120s`):** 손상된 `.bank`/FSB5 입력에서 워커 스레드가 영구 정지하지 않도록 `stdin`/`stdout`을 `null`로 닫고 `stderr`만 최대 64 KiB 별도 스레드로 수집하며, 시간 초과 시 프로세스를 종료(`kill` + `wait`)하고 오류를 보고한다.
+- **추가 경계 가드:** `texture_png::encode`의 `RGBA32` 분기 `try_reserve_exact` OOM 방어, `bms_exporter::bpm_key`의 `scaled <= 0.0` 거부(극소 양수 BPM의 `#BPMxx 0` 방지), `titles::parse_csv`의 EOF 끝 `\r` 제거.
 - **검증:** `npm run build` 통과, `cargo test --lib` **51/51** 통과(실제 게임 폴더 테스트 포함), `cargo clippy --all-targets` 통과(비공유 파일 경고 0건; 공유 파일 `src-tauri/src/jackets/pixels.rs` 기존 경고 4건은 단독 수정 금지 원칙에 따라 유지).
 
 ## UI/UX · 비동기 IPC · 일괄 추출 최적화 (2026-12-31)

@@ -128,6 +128,8 @@ export default function App() {
       } catch (e) {
         if (!isCancelled?.() && reqId === indexReqIdRef.current) {
           setStatusNote(`스캔 실패: ${String(e)}`);
+          // 스캔을 시작할 때 읽던 곡 상세를 버렸다. 목록은 그대로 남으니 다시 읽지 않으면 "읽는 중"에서 멈춘다.
+          setDetailReloadTick((n) => n + 1);
         }
       } finally {
         if (!isCancelled?.() && reqId === indexReqIdRef.current) {
