@@ -1,11 +1,13 @@
 mod bms_exporter;
 mod bundle_scanner;
+mod ffmpeg_runner;
 mod jackets;
 mod lyrebird;
 mod media_exporter;
 mod mikazuki_parser;
 mod models;
 mod startrail_lane;
+mod texture_png;
 mod titles;
 mod unity_bundle;
 
@@ -27,7 +29,7 @@ struct AppState {
 
 #[tauri::command(async)]
 fn get_default_paths() -> (String, Option<String>) {
-    let ff = media_exporter::find_ffmpeg().map(|p| p.to_string_lossy().to_string());
+    let ff = ffmpeg_runner::find().map(|p| p.to_string_lossy().to_string());
     (bundle_scanner::get_default_game_root(), ff)
 }
 
